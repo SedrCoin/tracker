@@ -6,15 +6,16 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Трекер" />
-  <meta name="theme-color" content="#f4f3ee" />
-  <link rel="manifest" href="manifest.json?v=20261006-02" />
+  <meta name="theme-color" content="#f4f4f2" />
+  <link rel="manifest" href="manifest.json?v=20261127-01" />
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
-  <link rel="stylesheet" href="styles.css?v=20261006-02" />
+  <link rel="stylesheet" href="styles.css?v=20261127-01" />
   <title>Трекер</title>
 </head>
 <body>
   <main id="screen-today" class="screen"></main>
+  <main id="screen-workouts" class="screen hidden"></main>
   <main id="screen-challenges" class="screen hidden"></main>
   <main id="screen-stats" class="screen hidden"></main>
   <main id="screen-settings" class="screen hidden"></main>
@@ -25,11 +26,11 @@
       </svg>
       <span>Сегодня</span>
     </button>
-    <button data-tab="challenges" class="tab" aria-label="Челленджи">
+    <button data-tab="workouts" class="tab" aria-label="Тренировка">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 21V4"/><path d="M5 5h11l-1.5 4L16 13H5"/><path d="M18 21H4"/>
+        <path d="M7 12h10M3 10v4m18-4v4"/><rect x="4" y="6" width="3" height="12" rx="1.3"/><rect x="17" y="6" width="3" height="12" rx="1.3"/>
       </svg>
-      <span>Челленджи</span>
+      <span>Тренировка</span>
     </button>
     <button data-tab="stats" class="tab" aria-label="Прогресс">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -45,6 +46,6 @@
       <span>Настройки</span>
     </button>
   </nav>
-  <script type="module" src="src/app.js?v=20261006-02"></script>
+  <script type="module" src="src/app.js?v=20261127-01"></script>
 </body>
 </html>
