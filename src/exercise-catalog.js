@@ -25,7 +25,20 @@ const movements = [
   [/бокс/i, "Всё тело", "deltoids", "obliques", "calves"],
 ];
 
+export const targetOptions = {
+  chest: ["Грудь", "Грудь", "chest"], back: ["Спина", "Спина", "upper-back"],
+  shoulders: ["Плечи", "Плечи", "deltoids"], biceps: ["Бицепс", "Руки", "biceps"],
+  triceps: ["Трицепс", "Руки", "triceps"], forearms: ["Предплечья", "Руки", "forearm"],
+  thighs: ["Передняя поверхность бедра", "Ноги", "quadriceps"], hamstrings: ["Задняя поверхность бедра", "Ноги", "hamstring"],
+  glutes: ["Ягодицы", "Ноги", "gluteal"], calves: ["Икры", "Ноги", "calves"],
+  core: ["Кор", "Кор", "abs", "obliques"], full: ["Всё тело", "Всё тело", "quadriceps", "chest", "upper-back", "abs"],
+};
+
 export function muscleProfile(exercise) {
+  if (Object.hasOwn(targetOptions, exercise.target)) {
+    const [, group, ...muscles] = targetOptions[exercise.target];
+    return { group, muscles };
+  }
   const name = String(exercise.name || "").toLowerCase().replaceAll("ё", "е");
   const match = movements.find(([pattern]) => pattern.test(name));
   if (!match) return { group: exercise.type === "cardio" ? "Кардио" : "Другое", muscles: [] };
@@ -47,14 +60,12 @@ export function frequentExercises(catalog, days, key) {
 const backOnly = new Set(["upper-back", "lower-back", "gluteal", "hamstring"]);
 const frontOnly = new Set(["biceps", "chest", "quadriceps", "abs", "obliques"]);
 
-function muscleFigure(profile, view) {
-  const { muscles } = profile;
-  if (!muscles.length) return "";
+function muscleFigure(muscles, primary, view) {
   const visible = muscles.filter(muscle => !(view === "back" ? frontOnly : backOnly).has(muscle));
   const asset = "assets/anatomy/body.svg#";
   return `<svg class="muscle-figure" role="img" aria-label="Задействованные мышцы, вид ${view === "back" ? "сзади" : "спереди"}" viewBox="${view === "back" ? 750 : 30} 65 665 1310">
-    <use href="${asset}${view}" fill="#bdbdbb"/>
-    ${visible.map(muscle => `<use href="${asset}${view}-${muscle}" fill="${muscle === muscles[0] ? "#c43832" : "#e68b79"}"/>`).join("")}
+    <use href="${asset}${view}" fill="#6d7178"/>
+    ${visible.map(muscle => `<use href="${asset}${view}-${muscle}" fill="${primary.has(muscle) ? "#fa5039" : "#b75445"}"/>`).join("")}
   </svg>`;
 }
 
@@ -70,13 +81,23 @@ export function exerciseSearchTerms(exercise) {
   return [exercise.name, group, ...muscles.map(muscle => muscleNames[muscle])];
 }
 
-export function musclePanel(exercise) {
-  const profile = muscleProfile(exercise);
-  if (!profile.muscles.length) return "";
-  const labels = profile.muscles.map((m, i) => `<li class="${i ? "assisting" : "primary"}">${muscleNames[m]}</li>`).join("");
-  const back = backOnly.has(profile.muscles[0]) || profile.muscles[0] === "triceps";
-  return `<div class="muscle-panel" data-initial="${back ? "back" : "front"}">
-    <div class="body-views">${muscleFigure(profile, "front")}${muscleFigure(profile, "back")}</div>
-    <div><strong>${profile.group}</strong><ul>${labels}</ul><button type="button" data-turn-body>${back ? "Вид спереди" : "Вид сзади"}</button></div>
-  </div>`;
+export function dayMuscles(workouts) {
+  const muscles = new Set();
+  const primary = new Set();
+  const groups = new Set();
+  for (const workout of workouts) {
+    const done = workout.type === "cardio" ? !!String(workout.value || "").trim() || workout.cardio?.distance > 0 || workout.cardio?.minutes > 0
+      : workout.sets?.some(reps => Number(reps) > 0);
+    if (!done) continue;
+    const profile = muscleProfile(workout);
+    if (!profile.muscles.length) continue;
+    groups.add(profile.group);
+    primary.add(profile.muscles[0]);
+    for (const muscle of profile.muscles) muscles.add(muscle);
+  }
+  return { muscles: [...muscles], primary, groups: [...groups] };
+}
+
+export function dayFigure(profile, side) {
+  return muscleFigure(profile.muscles, profile.primary, side);
 }

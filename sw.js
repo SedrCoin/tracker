@@ -1,14 +1,18 @@
-const CACHE = "tracker-v33";
+const CACHE = "tracker-v34";
 const ASSETS = [
   ".",
   "index.html",
   "challenge.html?v=20261006-02",
-  "styles.css?v=20261127-01",
-  "src/app.js?v=20261127-01",
+  "challenge.html",
+  "styles.css?v=20261127-02",
+  "src/app.js?v=20261127-02",
   "src/challenge-lite.js?v=20261006-02",
   "src/challenge-catalog.js",
   "src/logic.js",
-  "src/exercise-catalog.js",
+  "src/exercise-catalog.js?v=20261127-02",
+  "src/cardio.js",
+  "src/glass-tabs.js",
+  "interface.css?v=20261127-02",
   "src/vendor/liquid-glass/core.js",
   "src/vendor/liquid-glass/map.js",
   "assets/anatomy/body.svg",
@@ -19,7 +23,7 @@ const ASSETS = [
   "src/progress-art.js",
   "src/map-phrases.js?v=20261006-02",
   "src/sync.js",
-  "manifest.json?v=20261127-01",
+  "manifest.json?v=20261127-02",
   "icons/icon-192.png",
   "icons/icon-512.png",
 ];
@@ -28,7 +32,7 @@ self.addEventListener("install", (e) => {
   e.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => c.addAll(ASSETS))
+      .then((c) => c.addAll(ASSETS.map(path => new Request(path, { cache: "reload" }))))
       .then(() => self.skipWaiting())
   );
 });

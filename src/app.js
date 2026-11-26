@@ -6,8 +6,12 @@ import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
 import { createProgressMap } from "./progress-map.js?v=20261006-02";
 
-import { exerciseSearchTerms, frequentExercises, musclePanel, muscleProfile } from "./exercise-catalog.js";
+import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-02";
+import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
+import { glassTabs } from "./glass-tabs.js";
 
+const selectTabLens = glassTabs(document.getElementById("tabbar"));
+let preferredBodySide = null;
 const store = createStore(window.localStorage);
 const progressMap = createProgressMap(window.localStorage);
 
@@ -30,7 +34,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261127-01";
+const APP_VERSION = "20261127-02";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -44,7 +48,6 @@ let challengeStartDraft = null;
 let calendarOpen = false;
 let currentTab = "today";
 let chipMenuExerciseId = null;
-let chipRenameOpen = false;
 const expandedWorkoutByDay = new Map();
 const openStatGroups = new Set();
 let onboardingStep = 0;
@@ -469,9 +472,7 @@ function show(tab) {
   if (tab !== "workouts") screens.workouts.replaceChildren();
   for (const [name, el] of Object.entries(screens))
     el.classList.toggle("hidden", name !== tab);
-  document
-    .querySelectorAll(".tab")
-    .forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+  selectTabLens(tab);
   if (tab === "workouts") renderWorkoutDetailScreen();
   if (tab === "today") renderToday();
   if (tab === "challenges") renderChallenges();
@@ -557,6 +558,10 @@ function renderToday() {
       <button class="calendar-open-btn" id="open-calendar" aria-label="Открыть календарь">${dayMonth(currentDay)}</button>
       <button class="navbtn" id="day-next" aria-label="Вперёд">${ICON.chevR}</button>
     </div>
+    <div class="date-strip" aria-label="Дни недели">${L.weekDates(currentDay).map((iso, index) =>
+      `<button type="button" data-weekday="${iso}" aria-label="${weekday(iso)}, ${dayMonth(iso)}" aria-pressed="${iso === currentDay}">
+        <span>${["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][index]}</span><b>${L.parseISO(iso).getDate()}</b>
+      </button>`).join("")}</div>
     <div id="day-calendar-layer">${calendarOpen ? calendarHtml(s, currentDay) : ""}</div>
 
     ${counterCards ? `<div class="counters personal-counters">${counterCards}</div>` : ""}
@@ -592,6 +597,9 @@ function renderToday() {
     <div id="today-note"></div>
   `;
 
+  screens.today.querySelectorAll("[data-weekday]").forEach(button => {
+    button.onclick = () => { currentDay = button.dataset.weekday; calendarOpen = false; renderToday(); };
+  });
   document.getElementById("day-prev").addEventListener("click", () => {
     currentDay = L.addDays(currentDay, -1);
     todayRoute = "main";
@@ -729,7 +737,7 @@ function renderOnboarding(state) {
         <div class="onboard-actions">
           <button class="btn" id="onboard-next">${step === 2 ? "Войти" : "Дальше"}</button>
         </div>
-        <div class="onboard-note" id="onboard-note">${syncCfg.apiUrl ? "Создам аккаунт на сервере и включу синхронизацию." : "Пока сохраню профиль локально. Открой приложение с домена, где доступен /trackerapi."}</div>
+        <div class="onboard-note" id="onboard-note">${syncCfg.apiUrl ? "Создам аккаунт на сервере и включу синхронизацию." : "Профиль сохранится на этом устройстве."}</div>
       </div>
     </div>`;
 
@@ -1131,6 +1139,7 @@ function renderNutrition() {
   document.querySelector("[data-open-nutrition]").addEventListener("click", () => {
     todayRoute = "nutrition";
     renderToday();
+    window.scrollTo(0, 0);
   });
 }
 
@@ -1413,7 +1422,7 @@ function lastWorkoutBefore(state, workout, beforeISO) {
 }
 
 function workoutSummary(wk) {
-  if (wk.type === "cardio") return (wk.value || "").trim() || "кардио";
+  if (wk.type === "cardio") return cardioSummary(wk) || "Кардио";
   const sets = wk.sets || [];
   const total = sumSets(sets);
   const weights = sets.map((_, i) => setWeightAt(wk, i)).filter((v) => v != null);
@@ -1444,8 +1453,8 @@ function renderWorkouts() {
   const workoutRows = workouts
     .map((wk) => {
       if (wk.type === "cardio") {
-        const value = (wk.value || "").trim();
-        return `<div class="summary-row"><span>${esc(wk.name)}</span><b>${value || "кардио"}</b></div>`;
+        const value = cardioSummary(wk);
+        return `<div class="summary-row"><span>${esc(wk.name)}</span><b>${esc(value) || "Кардио"}</b></div>`;
       }
       const sets = wk.sets || [];
       const total = sumSets(sets);
@@ -1533,6 +1542,7 @@ function renderMeasurements() {
 }
 
 function renderWorkoutDetailScreen() {
+  preferredBodySide = null;
   renderDetailShell({ title: "Тренировка", sub: `${weekday(currentDay)}, ${dayMonth(currentDay)}`, accent: "workout", bodyId: "workout-detail", screen: screens.workouts,
     onBack: () => { todayRoute = "main"; show("today"); window.scrollTo(0, 0); } });
   renderWorkoutDetail();
@@ -1547,19 +1557,9 @@ function renderWorkoutDetail() {
   const catalog = uniqueExercises(s.exercises);
   const chips = frequentExercises(catalog, s.days, exerciseKey)
     .map(ex => `<button class="chip" data-add-ex="${esc(ex.id)}">${esc(ex.name)}</button>`).join("");
-  const chipMenu = menuExercise
-    ? `<div class="chip-menu">
-        ${
-          chipRenameOpen
-            ? `<input id="rename-ex-name" value="${esc(menuExercise.name)}" autocomplete="off" />
-               <button class="chip-menu-btn primary" id="rename-ex-save">Готово</button>
-               <button class="chip-menu-btn" id="rename-ex-cancel">Отмена</button>`
-            : `<div class="chip-menu-title">${esc(menuExercise.name)}</div>
-               <button class="chip-menu-btn" id="rename-ex-open">Переименовать</button>
-               <button class="chip-menu-btn danger" id="delete-ex-chip">Удалить</button>`
-        }
-      </div>`
-    : "";
+  const chipMenu = menuExercise ? `<div class="chip-menu"><div class="chip-menu-title">${esc(menuExercise.name)}</div>
+    <button class="chip-menu-btn primary" id="rename-ex-open">Изменить</button>
+    <button class="chip-menu-btn danger" id="delete-ex-chip">Удалить из каталога</button></div>` : "";
 
   const blocks = workouts
     .map((wk, i) => {
@@ -1567,7 +1567,9 @@ function renderWorkoutDetail() {
       const collapsed = i !== expanded;
       const collapseIcon = ICON.chevR;
       if (wk.type === "cardio") {
-        return `<div class="ex-block">
+        const metrics = cardioMetrics(wk);
+        const speed = cardioSpeed(metrics);
+        return `<div class="ex-block cardio-block">
           <div class="ex-head">
             <button class="ex-collapse" data-toggle-wk="${i}" aria-label="${collapsed ? "Развернуть" : "Свернуть"}">
               <span class="ex-name">${esc(wk.name)}</span>
@@ -1576,7 +1578,12 @@ function renderWorkoutDetail() {
             </button>
             <button class="ex-del" data-del-wk="${i}">${ICON.x}</button>
           </div>
-          ${collapsed ? "" : `${musclePanel(wk)}<input class="cardio-input" data-wk="${i}" value="${esc(wk.value || "")}" placeholder="5 км / 30 мин" />`}
+          ${collapsed ? "" : `<div class="cardio-fields" data-cardio="${i}">
+            <label>Дистанция, км<input data-metric="distance" aria-label="Дистанция, км" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.distance ?? ""}"></label>
+            <label>Время, мин<input data-metric="minutes" aria-label="Время, мин" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.minutes ?? ""}"></label>
+            <div class="cardio-speed"><span>Средняя скорость</span><b><output>${speed ? cardioNumber(speed) : "—"}</output> км/ч</b></div>
+            ${metrics.note ? `<label class="cardio-note">Запись<input data-metric="note" value="${esc(metrics.note)}"></label>` : ""}
+          </div>` }
         </div>`;
       }
       const rows = (wk.sets || [])
@@ -1617,7 +1624,7 @@ function renderWorkoutDetail() {
         ${
           collapsed
             ? ""
-            : `${musclePanel(wk)}<div class="ex-tools">
+            : `<div class="ex-tools">
                 <button class="weight-switch ${weightEnabled ? "active" : ""}" data-toggle-weight="${i}" role="switch" aria-checked="${weightEnabled ? "true" : "false"}">
                   <span class="switch-track"><span class="switch-knob"></span></span>
                   <span>С весом</span>
@@ -1632,15 +1639,17 @@ function renderWorkoutDetail() {
     .reverse().join("");
 
   document.getElementById("workout-detail").innerHTML = `
-    <div class="detail-hero workout metric-rail" tabindex="0" role="region" aria-label="Показатели тренировки">
-      <div><span>Упражнения</span><b>${workouts.length}</b></div>
-      <div><span>Повторы</span><b data-workout-reps>${workoutTotal}</b></div>
-      <div><span>Подходы</span><b>${workouts.reduce((n, w) => n + (w.sets?.length || 0), 0)}</b></div>
-    </div>
+    <section class="training-board" aria-label="Упражнения за день">
+      <div class="training-volume"><h2>Упражнения</h2><strong>${workouts.length}</strong>
+        <div class="board-totals"><span>Повторы <b data-workout-reps>${workoutTotal}</b></span><span>Подходы <b>${workouts.reduce((n, w) => n + (w.sets?.length || 0), 0)}</b></span></div>
+        <p data-active-muscles></p>
+      </div>
+      <button class="board-figure" data-turn-body aria-label="Повернуть схему мышц"></button>
+    </section>
     <div class="detail-panel exercise-picker">
       <div class="picker-actions">
         <button id="open-catalog" class="catalog-open"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>Найти упражнение</button>
-        <button id="add-custom" class="catalog-new">${ICON.plus} Своё</button>
+        <button id="add-custom" class="catalog-new">${ICON.plus} Создать</button>
       </div>
       ${chips ? `<div class="chips">${chips}</div>` : ""}
       ${chipMenu}
@@ -1648,31 +1657,125 @@ function renderWorkoutDetail() {
     ${blocks || `<div class="detail-panel"><div class="empty-hint">Выбери первое упражнение для тренировки.</div></div>`}
   `;
 
+  paintDayMuscles(workouts);
   wireWorkoutEvents();
 }
 
 function addWorkoutEntry(state, exercise) {
   const day = getDay(state, currentDay);
   day.workouts ||= [];
-  const entry = { exerciseId: exercise.id, name: exercise.name, type: exercise.type };
+  const entry = { exerciseId: exercise.id, name: exercise.name, type: exercise.type, target: exercise.target || "" };
   day.workouts.push(exercise.type === "cardio" ? { ...entry, value: "" } : { ...entry, type: "reps", sets: [0] });
   expandedWorkoutByDay.set(currentDay, day.workouts.length - 1);
   saveState(state);
   chipMenuExerciseId = null;
-  chipRenameOpen = false;
   renderWorkoutDetail();
   const card = screens.workouts.querySelector(".ex-block");
   card?.scrollIntoView({ block: "nearest" });
   card?.querySelector(".ex-collapse")?.focus({ preventScroll: true });
 }
 
-function openExerciseCatalog(createMode = false) {
+function openExerciseForm({ name = "", exerciseId = null, settings = false } = {}) {
+  const existing = exerciseId && store.get().exercises.find(ex => ex.id === exerciseId);
   const dialog = document.createElement("dialog");
-  dialog.className = createMode ? "exercise-dialog create-mode" : "exercise-dialog";
-  const title = createMode ? "Новое упражнение" : "Упражнения";
+  dialog.className = "exercise-form-dialog";
+  dialog.setAttribute("aria-labelledby", "exercise-form-title");
+  const title = existing ? "Изменить упражнение" : "Новое упражнение";
+  dialog.innerHTML = `<form class="exercise-form">
+    <header><h2 id="exercise-form-title">${title}</h2><button type="button" class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
+    <label class="glass-label" for="exercise-name">Название</label>
+    <input class="glass-input" id="exercise-name" autofocus required maxlength="100" autocomplete="off" placeholder="Например, жим гантелей" value="${esc(existing?.name || name)}">
+    <button class="reuse-exercise" type="button" hidden>Добавить из каталога</button>
+    <fieldset class="exercise-kind"><legend>Тип тренировки</legend>
+      <label><input type="radio" name="kind" value="reps"><span>Силовая</span></label>
+      <label><input type="radio" name="kind" value="cardio"><span>Кардио</span></label>
+    </fieldset>
+    <label class="glass-label" for="exercise-target">Группа мышц</label>
+    <div class="glass-select"><select class="glass-input" id="exercise-target"><option value="">По названию</option>
+      ${Object.entries(targetOptions).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join("")}
+    </select></div>
+    <button class="form-submit" type="submit">${existing ? "Сохранить" : settings ? "Создать упражнение" : "Добавить в тренировку"}</button>
+  </form>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector("form");
+  const input = form.querySelector("#exercise-name");
+  const target = form.querySelector("select");
+  target.value = existing?.target || "";
+  form.elements.kind.value = existing?.type === "cardio" || (!existing && muscleProfile({name}).group === "Кардио") ? "cardio" : "reps";
+  const reuse = form.querySelector(".reuse-exercise");
+  const catalog = store.get().exercises;
+  reuse.onclick = () => {
+    const state = store.get();
+    const match = state.exercises.find(ex => sameName(ex.name, input.value));
+    if (match) { dialog.close(); addWorkoutEntry(state, match); }
+  };
+  let kindChosen = !!existing;
+  form.querySelector("fieldset").onchange = () => { kindChosen = true; };
+  input.oninput = () => {
+    input.setCustomValidity("");
+    reuse.hidden = settings || !!existing || !catalog.some(ex => sameName(ex.name, input.value));
+    if (!kindChosen) form.elements.kind.value = muscleProfile({name: input.value}).group === "Кардио" ? "cardio" : "reps";
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!input.value.trim()) { input.setCustomValidity("Введи название"); input.reportValidity(); return; }
+    const clean = cleanExerciseName(input.value);
+    const state = store.get();
+    const duplicate = state.exercises.find(ex => ex.id !== exerciseId && sameName(ex.name, clean));
+    if (duplicate) {
+      input.setCustomValidity("Такое упражнение уже есть в каталоге."); input.reportValidity(); return;
+    }
+    let exercise = state.exercises.find(ex => ex.id === exerciseId);
+    if (exercise) renameExerciseInState(state, exercise.id, clean);
+    else {
+      exercise = { id: normalizeId(clean, state.exercises), name: clean, preset: false };
+      state.exercises.push(exercise);
+    }
+    exercise.type = form.elements.kind.value;
+    exercise.target = target.value;
+    // Apply the explicit muscle correction to history, keeping each logged entry's type and results.
+    if (existing && existing.target !== exercise.target) {
+      for (const day of Object.values(state.days)) {
+        for (const entry of day.workouts || []) {
+          if (entry.exerciseId === exercise.id) entry.target = exercise.target;
+        }
+      }
+    }
+    dialog.close();
+    if (!settings && !existing) { addWorkoutEntry(state, exercise); return; }
+    saveState(state);
+    chipMenuExerciseId = null;
+    if (settings) renderSettings();
+    else renderWorkoutDetail();
+  };
+  dialog.querySelector(".dialog-close").onclick = () => dialog.close();
+  // iOS shrinks the visual viewport when the keyboard appears.
+  const viewport = window.visualViewport;
+  const fit = () => {
+    dialog.style.setProperty("--form-height", (viewport?.height || innerHeight) + "px");
+    dialog.style.setProperty("--form-top", (viewport?.offsetTop || 0) + "px");
+  };
+  fit();
+  viewport?.addEventListener("resize", fit);
+  viewport?.addEventListener("scroll", fit);
+  dialog.onclose = () => {
+    viewport?.removeEventListener("resize", fit);
+    viewport?.removeEventListener("scroll", fit);
+    dialog.remove();
+    if (!document.querySelector("dialog[open]")) document.body.classList.remove("catalog-visible");
+  };
+  document.body.classList.add("catalog-visible");
+  dialog.showModal();
+  input.focus({ preventScroll: true });
+}
+
+function openExerciseCatalog() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "exercise-dialog";
+  const title = "Упражнения";
   dialog.setAttribute("aria-label", title);
-  dialog.innerHTML = `${createMode ? "" : '<button class="sheet-handle" type="button" aria-label="Развернуть каталог" aria-expanded="false"><i></i></button>'}<header><h2>${title}</h2><button class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
-    <form class="exercise-search"><input type="search" autocomplete="off" maxlength="100" aria-label="Название упражнения" placeholder="${createMode ? "Название упражнения" : "Найти по названию или мышце"}"></form>
+  dialog.innerHTML = `<button class="sheet-handle" type="button" aria-label="Развернуть каталог" aria-expanded="false"><i></i></button><header><h2>${title}</h2><button class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
+    <form class="exercise-search"><input type="search" autocomplete="off" maxlength="100" aria-label="Название упражнения" placeholder="Поиск по названию или мышце"></form>
     <div class="catalog-results"></div>`;
   document.body.append(dialog);
   const field = dialog.querySelector("input");
@@ -1685,27 +1788,26 @@ function openExerciseCatalog(createMode = false) {
     for (const exercise of catalog) {
       const { group } = muscleProfile(exercise);
       if (searchKey && !exerciseSearchTerms(exercise).some(term => exerciseKey(term).includes(searchKey))) continue;
-      if (createMode && !sameName(exercise.name, query)) continue;
       if (!grouped.has(group)) grouped.set(group, []);
       grouped.get(group).push(exercise);
     }
     const exact = catalog.some(exercise => sameName(exercise.name, query));
-    const create = query && !exact ? `<button class="create-exercise" data-create>${ICON.plus} Добавить «${esc(query)}»</button>` : "";
+    const create = !exact ? `<button class="create-exercise" data-create>${ICON.plus} ${query ? `Создать «${esc(query)}»` : "Создать упражнение"}</button>` : "";
     const sections = [...grouped].sort(([a], [b]) => a.localeCompare(b, "ru")).map(([group, exercises]) =>
       `<section><h3>${esc(group)}</h3>${exercises.map(ex => `<div class="catalog-row">
         <button data-pick="${esc(ex.id)}"><span>${esc(ex.name)}</span>${ICON.plus}</button>
         <button data-manage="${esc(ex.id)}" aria-label="Настроить ${esc(ex.name)}">•••</button>
       </div>`).join("")}</section>`).join("");
-    results.innerHTML = sections + create || (createMode ? "" : '<p class="empty-hint">Введи название, чтобы добавить упражнение.</p>');
+    results.innerHTML = create + sections;
     results.scrollTop = 0;
   };
-  const choose = (id, name) => {
+  const createFromSearch = () => {
+    dialog.close();
+    openExerciseForm({ name: field.value.trim() });
+  };
+  const choose = id => {
     const state = store.get();
-    let exercise = state.exercises.find(ex => id ? ex.id === id : sameName(ex.name, name));
-    if (!exercise && name) {
-      exercise = { id: normalizeId(name, state.exercises), name: cleanExerciseName(name), type: "reps", preset: false };
-      state.exercises.push(exercise);
-    }
+    const exercise = state.exercises.find(ex => ex.id === id);
     if (!exercise) return;
     dialog.close();
     addWorkoutEntry(state, exercise);
@@ -1713,12 +1815,11 @@ function openExerciseCatalog(createMode = false) {
   results.onclick = event => {
     const button = event.target.closest("button");
     if (!button) return;
-    if (button.hasAttribute("data-create")) choose(null, field.value.trim());
+    if (button.hasAttribute("data-create")) createFromSearch();
     if (button.dataset.pick) choose(button.dataset.pick);
     if (button.dataset.manage) {
       dialog.close();
       chipMenuExerciseId = button.dataset.manage;
-      chipRenameOpen = false;
       renderWorkoutDetail();
       document.getElementById("rename-ex-open")?.focus();
     }
@@ -1730,8 +1831,8 @@ function openExerciseCatalog(createMode = false) {
     const matches = results.querySelectorAll("[data-pick]");
     const exact = catalog.find(ex => sameName(ex.name, query));
     if (exact) choose(exact.id);
-    else if (!createMode && matches.length === 1) choose(matches[0].dataset.pick);
-    else if (createMode || !matches.length) choose(null, query);
+    else if (matches.length === 1) choose(matches[0].dataset.pick);
+    else if (!matches.length) createFromSearch();
   };
   const handle = dialog.querySelector(".sheet-handle");
   if (handle) {
@@ -1760,11 +1861,22 @@ function openExerciseCatalog(createMode = false) {
     const rect = dialog.getBoundingClientRect();
     if (event.clientY < rect.top || event.clientX < rect.left || event.clientX > rect.right || event.clientY > rect.bottom) dialog.close();
   };
-  dialog.addEventListener("close", () => { dialog.remove(); document.body.classList.remove("catalog-visible"); }, { once: true });
+  dialog.addEventListener("close", () => { dialog.remove(); if (!document.querySelector("dialog[open]")) document.body.classList.remove("catalog-visible"); }, { once: true });
   draw();
   document.body.classList.add("catalog-visible");
   dialog.showModal();
-  if (createMode) field.focus();
+}
+
+function paintDayMuscles(workouts) {
+  const profile = dayMuscles(workouts);
+  const figure = screens.workouts.querySelector("[data-turn-body]");
+  const rearGroups = ["upper-back", "lower-back", "gluteal", "hamstring", "triceps"];
+  const onlyRear = profile.primary.size > 0 && [...profile.primary].every(key => rearGroups.includes(key));
+  const bodySide = preferredBodySide || (onlyRear ? "back" : "front");
+  figure.dataset.side = bodySide;
+  figure.innerHTML = dayFigure(profile, bodySide) + `<span aria-hidden="true">↻</span>`;
+  figure.setAttribute("aria-label", bodySide === "front" ? "Показать мышцы сзади" : "Показать мышцы спереди");
+  screens.workouts.querySelector("[data-active-muscles]").textContent = profile.groups.join(" · ") || "Мышцы за день";
 }
 
 function refreshWorkoutSummary(state, index) {
@@ -1772,6 +1884,7 @@ function refreshWorkoutSummary(state, index) {
   const workout = workouts[index];
   const head = screens.workouts.querySelector(`[data-toggle-wk="${index}"] .ex-summary`);
   if (head) head.textContent = workoutSummary(workout);
+  paintDayMuscles(workouts);
   const total = document.getElementById(`total-${index}`);
   if (total) total.textContent = sumSets(workout.sets);
   const reps = workouts.reduce((sum, w) => sum + (w.type === "reps" ? sumSets(w.sets) : 0), 0);
@@ -1779,21 +1892,16 @@ function refreshWorkoutSummary(state, index) {
 }
 
 function wireWorkoutEvents() {
-  screens.workouts.querySelectorAll("[data-turn-body]").forEach(button => {
-    button.onclick = () => {
-      const panel = button.closest(".muscle-panel");
-      panel.classList.toggle("turned");
-      const back = panel.classList.contains("turned") !== (panel.dataset.initial === "back");
-      button.textContent = back ? "Вид спереди" : "Вид сзади";
-    };
-  });
+  screens.workouts.querySelector("[data-turn-body]").onclick = event => {
+    preferredBodySide = event.currentTarget.dataset.side === "front" ? "back" : "front";
+    paintDayMuscles(getDay(store.get(), currentDay).workouts || []);
+  };
   document.querySelectorAll("[data-add-ex]").forEach((b) => {
     let pressTimer = null;
     const openMenu = (e) => {
       if (e) e.preventDefault();
       b.dataset.longPress = "1";
       chipMenuExerciseId = b.dataset.addEx;
-      chipRenameOpen = false;
       renderWorkoutDetail();
     };
     b.addEventListener("pointerdown", () => {
@@ -1842,44 +1950,8 @@ function wireWorkoutEvents() {
     })
   );
 
-  const renameOpen = document.getElementById("rename-ex-open");
-  if (renameOpen) renameOpen.addEventListener("click", () => {
-    chipRenameOpen = true;
-    renderWorkoutDetail();
-  });
-  const renameCancel = document.getElementById("rename-ex-cancel");
-  if (renameCancel) renameCancel.addEventListener("click", () => {
-    chipRenameOpen = false;
-    renderWorkoutDetail();
-  });
-  const renameSave = document.getElementById("rename-ex-save");
-  if (renameSave) renameSave.addEventListener("click", () => {
-    const input = document.getElementById("rename-ex-name");
-    const name = input ? input.value.trim() : "";
-    if (!name || !chipMenuExerciseId) return;
-    const st = store.get();
-    renameExerciseInState(st, chipMenuExerciseId, cleanExerciseName(name));
-    saveState(st);
-    chipRenameOpen = false;
-    chipMenuExerciseId = null;
-    renderWorkoutDetail();
-  });
-  const renameInput = document.getElementById("rename-ex-name");
-  if (renameInput) {
-    renameInput.focus();
-    renameInput.select();
-    renameInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        const btn = document.getElementById("rename-ex-save");
-        if (btn) btn.click();
-      }
-      if (e.key === "Escape") {
-        chipRenameOpen = false;
-        renderWorkoutDetail();
-      }
-    });
-  }
+  const editButton = document.getElementById("rename-ex-open");
+  if (editButton) editButton.onclick = () => openExerciseForm({ exerciseId: chipMenuExerciseId });
   const deleteChip = document.getElementById("delete-ex-chip");
   if (deleteChip) deleteChip.addEventListener("click", () => {
     if (!chipMenuExerciseId) return;
@@ -1887,12 +1959,11 @@ function wireWorkoutEvents() {
     st.exercises = st.exercises.filter((e) => e.id !== chipMenuExerciseId);
     saveState(st);
     chipMenuExerciseId = null;
-    chipRenameOpen = false;
     renderWorkoutDetail();
   });
 
   document.getElementById("open-catalog").onclick = () => openExerciseCatalog();
-  document.getElementById("add-custom").onclick = () => openExerciseCatalog(true);
+  document.getElementById("add-custom").onclick = () => openExerciseForm();
 
   // степпер — обновление на месте, без перерисовки
   document.querySelectorAll(".step").forEach((b) =>
@@ -1938,14 +2009,29 @@ function wireWorkoutEvents() {
     })
   );
 
-  document.querySelectorAll("input.cardio-input").forEach((inp) =>
-    inp.addEventListener("change", () => {
-      const s = store.get();
-      getDay(s, currentDay).workouts[+inp.dataset.wk].value = inp.value;
-      saveState(s);
-      refreshWorkoutSummary(s, +inp.dataset.wk);
-    })
-  );
+  screens.workouts.querySelectorAll("[data-cardio]").forEach(fields => {
+    fields.addEventListener("focusout", event => {
+      const input = event.target;
+      if (!input.dataset.metric || input.validity.valid) return;
+      const entry = getDay(store.get(), currentDay).workouts[Number(fields.dataset.cardio)];
+      input.value = cardioMetrics(entry)[input.dataset.metric] ?? "";
+      notify("Введи положительное число", "warn");
+    });
+    fields.oninput = event => {
+      const input = event.target;
+      if (!input.dataset.metric || !input.validity.valid) return;
+      const state = store.get();
+      const index = Number(fields.dataset.cardio);
+      const entry = getDay(state, currentDay).workouts[index];
+      entry.cardio = cardioMetrics(entry);
+      entry.cardio[input.dataset.metric] = input.dataset.metric === "note" ? input.value : Number(input.value) || null;
+      entry.value = cardioSummary(entry);
+      saveState(state);
+      const speed = cardioSpeed(entry.cardio);
+      fields.querySelector("output").textContent = speed ? cardioNumber(speed) : "—";
+      refreshWorkoutSummary(state, index);
+    };
+  });
 
   document.querySelectorAll("input[data-set-weight]").forEach((inp) =>
     inp.addEventListener("change", () => {
@@ -2491,9 +2577,9 @@ function periodExercises(days, dates) {
       const key = exerciseKey(workout.name);
       if (!key) continue;
       const id = `${workout.type}:${key}`;
-      if (!groups.has(id)) groups.set(id, { key, name: cleanExerciseName(workout.name), type: workout.type, sessions: [] });
-      if (workout.type === "cardio" && workout.value?.trim()) {
-        groups.get(id).sessions.push({ date, value: workout.value });
+      if (!groups.has(id)) groups.set(id, { key, name: cleanExerciseName(workout.name), type: workout.type, target: workout.target, sessions: [] });
+      if (workout.type === "cardio" && cardioSummary(workout)) {
+        groups.get(id).sessions.push({ date, value: cardioSummary(workout), metrics: cardioMetrics(workout) });
       }
     }
   }
@@ -2626,7 +2712,7 @@ function renderStats() {
   const workoutDelta = totalWorkouts - previousWorkouts;
   const rangeLabel = statsRange === "week" ? "на этой неделе" : "за 30 дней";
   const prevLabel = statsRange === "week" ? "с прошлой неделей" : "с прошлым периодом";
-  const colors = ["#c74725", "#2d3034", "#a8381c", "#595d65"];
+  const colors = ["#ff6549", "#e6e8ec", "#ff9773", "#b1b4be"];
   const measurementBlocks = MEASUREMENT_FIELDS.map((field, index) => {
     const points = measurementPoints(ensureMeasurements(s), field, dates);
     if (!points.length) return "";
@@ -2696,6 +2782,14 @@ function renderStats() {
       }
     </section>`);
   });
+  const cardioSessions = exGroups.flatMap(group => group.sessions);
+  const distance = cardioSessions.reduce((n, session) => n + (session.metrics.distance || 0), 0);
+  const minutes = cardioSessions.reduce((n, session) => n + (session.metrics.minutes || 0), 0);
+  const paired = cardioSessions.filter(session => cardioSpeed(session.metrics));
+  const averageSpeed = cardioSpeed({
+    distance: paired.reduce((n, session) => n + session.metrics.distance, 0),
+    minutes: paired.reduce((n, session) => n + session.metrics.minutes, 0),
+  });
   const exBlocks = [...byMuscle].sort(([a], [b]) => a.localeCompare(b, "ru")).map(([name, section]) =>
     `<details class="muscle-stats" data-stat-group="${esc(name)}" ${openStatGroups.has(name) ? "open" : ""}>
       <summary><span><b>${esc(name)}</b><small>${section.cards.length} ${pluralRu(section.cards.length, "упражнение", "упражнения", "упражнений")}</small></span>
@@ -2731,6 +2825,8 @@ function renderStats() {
       <button class="navbtn small" id="stats-next" aria-label="Следующий период" ${endDay >= todayISO() ? "disabled" : ""}>${ICON.chevR}</button>
     </div>
     <section class="card stat-summary">
+      <div class="period-activity" aria-label="Дни тренировок за период" style="--days:${dates.length}">${dates.map(iso =>
+        `<span title="${dayMonth(iso)}" class="${s.days[iso]?.workouts?.length ? "trained" : ""}"></span>`).join("")}</div>
       <div>
         <div class="eyebrow">Всего тренировок</div>
         <div class="stat-big">${totalWorkouts}</div>
@@ -2741,6 +2837,11 @@ function renderStats() {
         <span>${prevLabel}</span>
       </div>
     </section>
+    ${cardioSessions.length ? `<section class="card cardio-period"><h2>Кардио</h2><div class="stat-tiles">
+      ${statTile("Дистанция", distance ? cardioNumber(distance) : "—", "км")}
+      ${statTile("Время", minutes ? cardioNumber(minutes) : "—", "мин")}
+      ${statTile("Ср. скорость", averageSpeed ? cardioNumber(averageSpeed) : "—", "км/ч")}
+    </div></section>` : ""}
     ${exBlocks ? `<section class="stats-by-muscle"><h2>Упражнения</h2>${exBlocks}</section>` : ""}
     ${challengeStatsHtml(s)}
     ${habitHeatmapHtml(s, dates)}
@@ -2749,7 +2850,7 @@ function renderStats() {
         <div class="title">Вес</div>
         <div class="stat-pill blue">Средний: ${avgWeight} кг</div>
       </div>
-      ${Charts.lineChart(weightSeries, "#35383c")}
+      ${Charts.lineChart(weightSeries, "#e6e8ec")}
       <div class="stat-tiles">
         ${statTile("Изменение", `${weightChange > 0 ? "+" : ""}${weightChange} кг`, "за период")}
         ${statTile("Лучшая отметка", `${minWeight.value} кг`, minWeight.label)}
@@ -2838,17 +2939,17 @@ function renderCounterSettings(counters) {
 function renderSettings() {
   const s = store.get();
   if (!Array.isArray(s.settings.counters)) s.settings.counters = [];
+  const openPanels = new Set([...screens.settings.querySelectorAll(".settings-panel[open]")].map(panel => panel.dataset.name));
   screens.settings.innerHTML = `
     <h1>Настройки</h1>
+    <button class="settings-profile" id="settings-profile"><span class="avatar">${profileAvatar(s.settings.profile || {})}</span><span><b>${esc(s.settings.profile?.name || "Профиль")}</b><small>Личные данные</small></span>${ICON.chevR}</button>
     <div class="card">
-      <div class="eyebrow">Карточки-счётчики</div>
+      <div class="eyebrow">Счётчики и взвешивание</div>
       <div id="counter-list">${renderCounterSettings(s.settings.counters)}</div>
       <button class="btn ghost" id="add-counter">Добавить счётчик</button>
-    </div>
-    <div class="card">
-      <div class="eyebrow">Взвешивание</div>
-      <div class="field">Взвешивание: якорь<input type="date" id="set-w-anchor" value="${s.settings.weighIn.anchorDate}"></div>
-      <div class="field">Взвешивание: интервал, дней<input type="number" id="set-w-int" value="${s.settings.weighIn.intervalDays}"></div>
+      <div class="settings-subhead">Взвешивание</div>
+      <div class="field">Начальная дата<input type="date" id="set-w-anchor" value="${s.settings.weighIn.anchorDate}"></div>
+      <div class="field">Интервал, дней<input type="number" id="set-w-int" value="${s.settings.weighIn.intervalDays}"></div>
       <button class="btn" id="save-settings">Сохранить</button>
     </div>
     <div class="card"><div class="eyebrow">Упражнения</div><div id="ex-list"></div>
@@ -2861,6 +2962,19 @@ function renderSettings() {
     <div class="card"><div class="eyebrow">Синхронизация</div><p class="settings-help">Статус: <span id="sync-status">${syncStatusLabel()}</span></p><label class="onboard-field">Адрес API<input id="sync-url" type="url" placeholder="https://example.com/trackerapi" value="${esc(syncCfg.apiUrl || "")}"></label><label class="onboard-field">Ключ доступа<input id="sync-token" type="password" autocomplete="off" value="${esc(syncCfg.token || "")}"></label><div class="settings-actions"><button class="btn" id="sync-save">Подключить</button><button class="btn ghost" id="sync-now">Синхронизировать</button></div></div>
     <div class="app-version">Версия ${APP_VERSION}</div>
   `;
+  screens.settings.querySelectorAll(":scope > .card").forEach(card => {
+    const title = card.querySelector(".eyebrow");
+    const panel = document.createElement("details");
+    panel.className = "settings-panel";
+    panel.dataset.name = title.textContent;
+    panel.open = openPanels.has(title.textContent);
+    const summary = document.createElement("summary");
+    summary.textContent = title.textContent;
+    title.remove();
+    card.replaceWith(panel);
+    panel.append(summary, card);
+  });
+  document.getElementById("settings-profile").onclick = () => { show("today"); renderProfileEditor(); window.scrollTo(0, 0); };
   wireSettings();
 }
 
@@ -2952,11 +3066,14 @@ function renderEditableList(containerId, key, addBtnId) {
   document.getElementById(containerId).innerHTML = s[key]
     .map(
       (item, i) => `<div class="edit-row">
-        <input data-key="${key}" data-i="${i}" value="${esc(item.name)}" aria-label="Название" />
+        ${key === "exercises" ? `<button class="edit-catalog-item" data-edit-ex="${esc(item.id)}"><b>${esc(item.name)}</b><small>${item.type === "cardio" ? "Кардио" : "Силовая"} · ${esc(muscleProfile(item).group)}</small></button>` : `<input data-key="${key}" data-i="${i}" value="${esc(item.name)}" aria-label="Название" />`}
         ${key === "habits" ? `<select data-frequency="${i}" aria-label="Частота привычки"><option value="daily" ${item.frequency !== "weekly" ? "selected" : ""}>Каждый день</option><option value="weekly" ${item.frequency === "weekly" ? "selected" : ""}>За неделю</option></select>${item.frequency === "weekly" ? `<input class="weekly-target-input" type="number" min="1" max="7" data-weekly-target="${i}" value="${item.weeklyTarget || 3}" aria-label="Цель за неделю">` : ""}` : ""}
         <button class="icon-x" aria-label="Удалить" data-del="${key}" data-i="${i}">${ICON.x}</button></div>`
     )
     .join("");
+  document.querySelectorAll(`#${containerId} [data-edit-ex]`).forEach(button => {
+    button.onclick = () => openExerciseForm({ exerciseId: button.dataset.editEx, settings: true });
+  });
   document.querySelectorAll(`#${containerId} input[data-key]`).forEach((inp) =>
     inp.addEventListener("change", () => {
       const st = store.get();
@@ -2982,18 +3099,11 @@ function renderEditableList(containerId, key, addBtnId) {
     saveState(st); renderSettings();
   }));
   document.getElementById(addBtnId).addEventListener("click", () => {
-    const name = prompt("Название?");
+    if (key === "exercises") { openExerciseForm({ settings: true }); return; }
+    const name = prompt("Название привычки")?.trim();
     if (!name) return;
     const st = store.get();
-    if (key === "exercises") {
-      const cleanName = cleanExerciseName(name);
-      if (st.exercises.some((item) => sameName(item.name, cleanName))) return;
-      st.exercises.push({ id: normalizeId(cleanName, st.exercises), name: cleanName, type: "reps", preset: false });
-    } else {
-      const cleanName = name.trim();
-      if (!cleanName) return;
-      st.habits.push({ id: normalizeId(cleanName, st[key]), name: cleanName, frequency: "daily" });
-    }
+    st.habits.push({ id: normalizeId(name, st.habits), name, frequency: "daily" });
     saveState(st);
     renderSettings();
   });
