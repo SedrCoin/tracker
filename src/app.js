@@ -1,12 +1,12 @@
 import { injectLiquidGlassFilter } from "./vendor/liquid-glass/core.js";
 import { createStore } from "./storage.js";
 import * as L from "./logic.js";
-import * as Charts from "./charts.js?v=20261127-04";
+import * as Charts from "./charts.js?v=20261127-05";
 import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
 import { createProgressMap } from "./progress-map.js?v=20261006-02";
 
-import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-04";
+import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-05";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
 import { glassTabs } from "./glass-tabs.js";
 
@@ -34,7 +34,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261127-04";
+const APP_VERSION = "20261127-05";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -142,14 +142,15 @@ async function pullOnStart() {
     const client = Sync.createSyncClient(syncCfg, window.fetch.bind(window));
     const remote = await client.pull();
     const localUpdatedAt = store.getMeta().updatedAt;
-    if (remote.state && Sync.chooseNewer(localUpdatedAt, remote.updatedAt) === "remote") {
+    const received = remote.state && Sync.chooseNewer(localUpdatedAt, remote.updatedAt) === "remote";
+    if (received) {
       const migrated = store.applyRemote(remote.state, remote.updatedAt);
       if (migrated) await pushNow();
     } else {
       await pushNow(); // на сервере пусто/старее — заливаем локальное
     }
     setSyncStatus("ok");
-    show(currentTab);
+    if (received) show(currentTab);
     flushAllSharedChallenges();
   } catch {
     setSyncStatus("offline");
@@ -583,7 +584,7 @@ function renderToday() {
       <div class="weigh-head">
         <div>
           <div class="eyebrow">Взвешивание</div>
-          <div class="weigh-val">${lastW != null ? lastW + `<span class="unit">кг</span>` : "—"}</div>
+          <div class="weigh-val"><b data-weigh-value>${lastW != null ? cardioNumber(lastW) : "—"}</b><span class="unit" ${lastW == null ? "hidden" : ""}>кг</span></div>
           <div class="weigh-sub">${isWeigh ? "Пора взвеситься" : "Следующее: " + dayMonth(nextW)}</div>
         </div>
         ${isWeigh ? `<span class="badge-due">Сегодня</span>` : ""}
@@ -623,7 +624,10 @@ function renderToday() {
       st.weighIns = st.weighIns.filter((x) => x.date !== currentDay);
       st.weighIns.push({ date: currentDay, weight: val });
       saveState(st);
-      renderToday();
+      screens.today.querySelector("[data-weigh-value]").textContent = cardioNumber(val);
+      screens.today.querySelector(".weigh-val .unit").hidden = false;
+      document.getElementById("weigh-val").value = "";
+      refreshOpenCalendar(st);
     });
   }
 
@@ -968,6 +972,12 @@ function shiftCalendarMonth(delta) {
   currentDay = L.toISO(d);
   calendarOpen = true;
   renderToday();
+}
+
+function refreshOpenCalendar(state) {
+  if (!calendarOpen) return;
+  document.getElementById("day-calendar-layer").innerHTML = calendarHtml(state, currentDay);
+  wireDayCalendar();
 }
 
 function wireDayCalendar() {
@@ -1529,7 +1539,8 @@ function renderMeasurements() {
         if (idx >= 0) list.splice(idx, 1);
       }
       saveState(st);
-      renderMeasurements();
+      inp.placeholder = L.lastMeasurementValue(list, key, currentDay) ?? "—";
+      refreshOpenCalendar(st);
     })
   );
 }
@@ -1572,6 +1583,53 @@ function deleteWorkoutButton(wk, i) {
   return `<button class="ex-del" data-del-wk="${i}" aria-label="Удалить ${esc(wk.name)} из тренировки">${ICON.trash}</button>`;
 }
 
+function setRowHtml(wk, i, si) {
+  const weightEnabled = hasWorkoutWeights(wk);
+  const setWeight = setWeightAt(wk, si);
+  const r = wk.sets[si];
+  return `<div class="set-swipe" data-swipe-row>
+  <button class="set-delete" data-delset-wk="${i}" data-delset="${si}">${ICON.trash}<span>Удалить</span></button>
+  <div class="set-row" data-swipe-content>
+    <div class="set-main ${weightEnabled ? "with-weight" : ""}">
+      <span class="set-idx">${si + 1}</span>
+      <div class="reps-control">
+        <button class="step minus" data-wk="${i}" data-set="${si}" data-d="-1" aria-label="Уменьшить повторы">−</button>
+        <input class="reps-input" id="val-${i}-${si}" data-wk="${i}" data-set="${si}" type="number" inputmode="numeric" min="0" value="${r}" aria-label="Повторы в подходе ${si + 1}" />
+        <button class="step plus" data-wk="${i}" data-set="${si}" data-d="1" aria-label="Увеличить повторы">+</button>
+      </div>
+      <label class="set-weight-chip" ${weightEnabled ? "" : "hidden"}>
+          <input data-set-weight-wk="${i}" data-set-weight="${si}" type="number" step="0.5" inputmode="decimal" placeholder="—" min="0" value="${setWeight != null ? esc(setWeight) : ""}" aria-label="Вес в подходе ${si + 1}" />
+          <span>кг</span>
+        </label>
+    </div>
+  </div></div>`;
+}
+
+function workoutEditorHtml(wk, i) {
+  if (wk.type === "cardio") {
+    const metrics = cardioMetrics(wk);
+    const speed = cardioSpeed(metrics);
+    return `<div class="cardio-fields" data-cardio="${i}">
+      <label>Дистанция, км<input data-metric="distance" aria-label="Дистанция, км" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.distance ?? ""}"></label>
+      <label>Время, мин<input data-metric="minutes" aria-label="Время, мин" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.minutes ?? ""}"></label>
+      <div class="cardio-speed"><span>Средняя скорость</span><b><output>${speed ? cardioNumber(speed) : "—"}</output> км/ч</b></div>
+      ${metrics.note ? `<label class="cardio-note">Запись<input data-metric="note" value="${esc(metrics.note)}"></label>` : ""}
+      ${deleteWorkoutButton(wk, i)}
+    </div>`;
+  }
+  const weightEnabled = hasWorkoutWeights(wk);
+  const rows = (wk.sets || []).map((_, si) => setRowHtml(wk, i, si)).join("");
+  return `<div class="ex-tools"><strong>Подходы</strong>
+    <button class="weight-switch ${weightEnabled ? "active" : ""}" data-toggle-weight="${i}" role="switch" aria-checked="${weightEnabled ? "true" : "false"}">
+      <span class="switch-track"><span class="switch-knob"></span></span>
+      <span>С весом</span>
+    </button>
+  </div>
+  <div class="set-rows"><div class="set-labels ${weightEnabled ? "with-weight" : ""}" aria-hidden="true"><span>№</span><span>Повторы</span><span data-weight-label ${weightEnabled ? "" : "hidden"}>Вес</span></div>${rows}</div>
+  <button class="add-set" data-addset="${i}">${ICON.plus} Добавить подход</button>
+  <div class="ex-footer"><span class="ex-total">Всего повторов <b id="total-${i}">${sumSets(wk.sets)}</b></span>${deleteWorkoutButton(wk, i)}</div>`;
+}
+
 function renderWorkoutDetail() {
   const s = store.get();
   const day = getDay(s, currentDay);
@@ -1585,74 +1643,18 @@ function renderWorkoutDetail() {
     <button class="chip-menu-btn primary" id="rename-ex-open">Изменить</button>
     <button class="chip-menu-btn danger" id="delete-ex-chip">Удалить из каталога</button></div>` : "";
 
-  const blocks = workouts
-    .map((wk, i) => {
-      const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
-      const collapsed = i !== expanded;
-      if (wk.type === "cardio") {
-        const metrics = cardioMetrics(wk);
-        const speed = cardioSpeed(metrics);
-        return `<div class="ex-block cardio-block" data-entry="${i}">
-          ${exerciseHeader(wk, i, collapsed)}
-          ${collapsed ? "" : `<div class="cardio-fields" data-cardio="${i}">
-            <label>Дистанция, км<input data-metric="distance" aria-label="Дистанция, км" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.distance ?? ""}"></label>
-            <label>Время, мин<input data-metric="minutes" aria-label="Время, мин" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${metrics.minutes ?? ""}"></label>
-            <div class="cardio-speed"><span>Средняя скорость</span><b><output>${speed ? cardioNumber(speed) : "—"}</output> км/ч</b></div>
-            ${metrics.note ? `<label class="cardio-note">Запись<input data-metric="note" value="${esc(metrics.note)}"></label>` : ""}
-            ${deleteWorkoutButton(wk, i)}
-          </div>` }
-        </div>`;
-      }
-      const rows = (wk.sets || [])
-        .map(
-          (r, si) => {
-            const weightEnabled = hasWorkoutWeights(wk);
-            const setWeight = setWeightAt(wk, si);
-            return `<div class="set-swipe" data-swipe-row>
-            <button class="set-delete" data-delset-wk="${i}" data-delset="${si}">${ICON.trash}<span>Удалить</span></button>
-            <div class="set-row" data-swipe-content>
-              <div class="set-main ${weightEnabled ? "with-weight" : ""}">
-                <span class="set-idx">${si + 1}</span>
-                <div class="reps-control">
-                  <button class="step minus" data-wk="${i}" data-set="${si}" data-d="-1" aria-label="Уменьшить повторы">−</button>
-                  <input class="reps-input" id="val-${i}-${si}" data-wk="${i}" data-set="${si}" type="number" inputmode="numeric" min="0" value="${r}" aria-label="Повторы в подходе ${si + 1}" />
-                  <button class="step plus" data-wk="${i}" data-set="${si}" data-d="1" aria-label="Увеличить повторы">+</button>
-                </div>
-                ${weightEnabled ? `<span class="set-times">×</span>
-                  <label class="set-weight-chip">
-                    <input data-set-weight-wk="${i}" data-set-weight="${si}" type="number" step="0.5" inputmode="decimal" placeholder="—" min="0" value="${setWeight != null ? esc(setWeight) : ""}" aria-label="Вес в подходе ${si + 1}" />
-                    <span>кг</span>
-                  </label>` : ""}
-              </div>
-            </div></div>`;
-          }
-        )
-        .join("");
-      const weightEnabled = hasWorkoutWeights(wk);
-      return `<div class="ex-block" data-entry="${i}">
-        ${exerciseHeader(wk, i, collapsed)}
-        ${
-          collapsed
-            ? ""
-            : `<div class="ex-tools"><strong>Подходы</strong>
-                <button class="weight-switch ${weightEnabled ? "active" : ""}" data-toggle-weight="${i}" role="switch" aria-checked="${weightEnabled ? "true" : "false"}">
-                  <span class="switch-track"><span class="switch-knob"></span></span>
-                  <span>С весом</span>
-                </button>
-              </div>
-              <div class="set-rows"><div class="set-labels ${weightEnabled ? "with-weight" : ""}" aria-hidden="true"><span>№</span><span>Повторы</span>${weightEnabled ? "<span>Вес</span>" : ""}</div>${rows}</div>
-              <button class="add-set" data-addset="${i}">${ICON.plus} Добавить подход</button>
-              <div class="ex-footer"><span class="ex-total">Всего повторов <b id="total-${i}">${sumSets(wk.sets)}</b></span>${deleteWorkoutButton(wk, i)}</div>`
-        }
-      </div>`;
-    })
-    .reverse().join("");
+  const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
+  const blocks = workouts.map((wk, i) => `
+    <div class="ex-block${wk.type === "cardio" ? " cardio-block" : ""}" data-entry="${i}">
+      ${exerciseHeader(wk, i, expanded !== i)}
+      <div class="entry-editor">${expanded === i ? workoutEditorHtml(wk, i) : ""}</div>
+    </div>`).reverse().join("");
 
   document.getElementById("workout-detail").innerHTML = `
     <header class="training-board">
       <div class="training-volume"><time datetime="${currentDay}">${weekday(currentDay)}, ${dayMonth(currentDay)}</time>
         <h1>Тренировка</h1>
-        ${workouts.length ? `<div class="board-totals"><span><b>${workouts.length}</b> упр.</span><span><b>${workouts.reduce((n, w) => n + (w.sets?.length || 0), 0)}</b> подх.</span><span><b data-workout-reps>${workoutTotal}</b> повт.</span></div>` : ""}
+        ${workouts.length ? `<div class="board-totals"><span><b>${workouts.length}</b> упр.</span><span><b data-workout-sets>${workouts.reduce((n, w) => n + (w.sets?.length || 0), 0)}</b> подх.</span><span><b data-workout-reps>${workoutTotal}</b> повт.</span></div>` : ""}
         <p data-active-muscles></p>
       </div>
       <button class="board-figure" data-turn-body aria-label="Повернуть схему мышц"></button>
@@ -1879,8 +1881,12 @@ function paintDayMuscles(workouts) {
   const rearGroups = ["upper-back", "lower-back", "gluteal", "hamstring", "triceps"];
   const onlyRear = profile.primary.size > 0 && [...profile.primary].every(key => rearGroups.includes(key));
   const bodySide = preferredBodySide || (onlyRear ? "back" : "front");
-  figure.dataset.side = bodySide;
-  figure.innerHTML = dayFigure(profile, bodySide) + `<span aria-hidden="true">↻</span>`;
+  const layers = [bodySide, profile.muscles.join(","), [...profile.primary].join(",")].join("|");
+  if (figure.dataset.layers !== layers) {
+    figure.dataset.side = bodySide;
+    figure.dataset.layers = layers;
+    figure.innerHTML = dayFigure(profile, bodySide) + `<span aria-hidden="true">↻</span>`;
+  }
   figure.setAttribute("aria-label", bodySide === "front" ? "Показать мышцы сзади" : "Показать мышцы спереди");
   screens.workouts.querySelector("[data-active-muscles]").textContent = profile.groups.join(" · ");
 }
@@ -1895,6 +1901,7 @@ function refreshWorkoutSummary(state, index) {
   if (total) total.textContent = sumSets(workout.sets);
   const reps = workouts.reduce((sum, w) => sum + (w.type === "reps" ? sumSets(w.sets) : 0), 0);
   screens.workouts.querySelector("[data-workout-reps]").textContent = reps;
+  screens.workouts.querySelector("[data-workout-sets]").textContent = workouts.reduce((n, wk) => n + (wk.sets?.length || 0), 0);
 }
 
 function wireWorkoutEvents() {
@@ -1930,39 +1937,16 @@ function wireWorkoutEvents() {
     });
   });
 
-  document.querySelectorAll("[data-toggle-wk]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const index = Number(b.dataset.toggleWk);
-      const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
-      const heights = new Map([...screens.workouts.querySelectorAll("[data-entry]")].map(card => [card.dataset.entry, card.getBoundingClientRect().height]));
-      expandedWorkoutByDay.set(currentDay, expanded === index ? -1 : index);
-      renderWorkoutDetail();
-      screens.workouts.querySelector(`[data-toggle-wk="${index}"]`)?.focus({ preventScroll: true });
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      for (const card of screens.workouts.querySelectorAll("[data-entry]")) {
-        const before = heights.get(card.dataset.entry), after = card.getBoundingClientRect().height;
-        if (before !== after) card.animate([{ height: before + "px" }, { height: after + "px" }], { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" });
-      }
-    })
-  );
-
-  document.querySelectorAll("[data-toggle-weight]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const s = store.get();
-      const workout = getDay(s, currentDay).workouts[+b.dataset.toggleWeight];
-      if (!workout) return;
-      const next = !hasWorkoutWeights(workout);
-      workout.weightEnabled = next;
-      if (next && !Array.isArray(workout.setWeights)) workout.setWeights = [];
-      if (!next) {
-        workout.setWeights = [];
-        delete workout.weight;
-      }
-      saveState(s);
-      renderWorkoutDetail();
-      animateIn(screens.workouts.querySelector(`[data-entry="${b.dataset.toggleWeight}"] .set-rows`), 3);
-    })
-  );
+  screens.workouts.querySelectorAll("[data-toggle-wk]").forEach(button => {
+    button.onclick = () => {
+      const index = Number(button.dataset.toggleWk);
+      const previous = expandedWorkoutByDay.get(currentDay) ?? -1;
+      const next = previous === index ? -1 : index;
+      expandedWorkoutByDay.set(currentDay, next);
+      if (previous !== -1) setEditorOpen(previous, false);
+      if (next !== -1) setEditorOpen(next, true);
+    };
+  });
 
   const editButton = document.getElementById("rename-ex-open");
   if (editButton) editButton.onclick = () => openExerciseForm({ exerciseId: chipMenuExerciseId });
@@ -1979,36 +1963,57 @@ function wireWorkoutEvents() {
   document.getElementById("open-catalog").onclick = () => openExerciseCatalog();
   document.getElementById("add-custom").onclick = () => openExerciseForm();
 
-  // степпер — обновление на месте, без перерисовки
-  document.querySelectorAll(".step").forEach((b) =>
+  const editor = screens.workouts.querySelector(".entry-editor:not(:empty)");
+  if (editor) bindWorkoutEditor(editor);
+}
+
+function setEditorOpen(index, open) {
+  const card = screens.workouts.querySelector(`[data-entry="${index}"]`);
+  if (!card) return;
+  const button = card.querySelector(".ex-collapse");
+  const editor = card.querySelector(".entry-editor");
+  const height = card.getBoundingClientRect().height;
+  for (const animation of card.getAnimations()) animation.cancel();
+  button.setAttribute("aria-expanded", String(open));
+  button.querySelector(".ex-caret").classList.toggle("open", open);
+  if (open) {
+    const wk = getDay(store.get(), currentDay).workouts[index];
+    editor.innerHTML = workoutEditorHtml(wk, index);
+    bindWorkoutEditor(editor);
+  } else {
+    editor.replaceChildren();
+  }
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    card.animate([{ height: height + "px" }, { height: card.offsetHeight + "px" }],
+      { duration: 180, easing: "cubic-bezier(.22,.72,.25,1)" });
+  }
+}
+
+function bindWorkoutEditor(editor) {
+  editor.querySelectorAll("[data-toggle-weight]").forEach((b) =>
     b.addEventListener("click", () => {
-      const wk = +b.dataset.wk, si = +b.dataset.set, d = +b.dataset.d;
       const s = store.get();
-      const day = getDay(s, currentDay);
-      let v = (day.workouts[wk].sets[si] || 0) + d;
-      if (v < 0) v = 0;
-      day.workouts[wk].sets[si] = v;
+      const workout = getDay(s, currentDay).workouts[+b.dataset.toggleWeight];
+      if (!workout) return;
+      const next = !hasWorkoutWeights(workout);
+      workout.weightEnabled = next;
+      if (next && !Array.isArray(workout.setWeights)) workout.setWeights = [];
+      if (!next) {
+        workout.setWeights = [];
+        delete workout.weight;
+      }
       saveState(s);
-      document.getElementById(`val-${wk}-${si}`).value = v;
-      refreshWorkoutSummary(s, wk);
+      const card = b.closest("[data-entry]");
+      b.classList.toggle("active", next);
+      b.setAttribute("aria-checked", String(next));
+      for (const field of card.querySelectorAll(".set-weight-chip,[data-weight-label]")) field.hidden = !next;
+      for (const row of card.querySelectorAll(".set-main,.set-labels")) row.classList.toggle("with-weight", next);
+      if (!next) for (const input of card.querySelectorAll("[data-set-weight]")) input.value = "";
+      refreshWorkoutSummary(s, +b.dataset.toggleWeight);
     })
   );
 
-  document.querySelectorAll(".reps-input").forEach((inp) => {
-    inp.addEventListener("focus", () => inp.select());
-    inp.addEventListener("change", () => {
-      const wk = +inp.dataset.wk, si = +inp.dataset.set;
-      const s = store.get();
-      const day = getDay(s, currentDay);
-      const v = Math.max(0, parseInt(inp.value, 10) || 0);
-      day.workouts[wk].sets[si] = v;
-      inp.value = v;
-      saveState(s);
-      refreshWorkoutSummary(s, wk);
-    });
-  });
-
-  document.querySelectorAll("[data-addset]").forEach((b) =>
+  editor.querySelectorAll("[data-addset]").forEach((b) =>
     b.addEventListener("click", () => {
       const s = store.get();
       const workout = getDay(s, currentDay).workouts[+b.dataset.addset];
@@ -2020,12 +2025,14 @@ function wireWorkoutEvents() {
         workout.setWeights[sets.length - 1] = prev;
       }
       saveState(s);
-      renderWorkoutDetail();
-      animateIn(screens.workouts.querySelector(`[data-entry="${b.dataset.addset}"] .set-swipe:last-child`));
+      const rows = b.closest("[data-entry]").querySelector(".set-rows");
+      rows.insertAdjacentHTML("beforeend", setRowHtml(workout, +b.dataset.addset, sets.length - 1));
+      bindSetRow(rows.lastElementChild);
+      refreshWorkoutSummary(s, +b.dataset.addset);
     })
   );
 
-  screens.workouts.querySelectorAll("[data-cardio]").forEach(fields => {
+  editor.querySelectorAll("[data-cardio]").forEach(fields => {
     fields.addEventListener("focusout", event => {
       const input = event.target;
       if (!input.dataset.metric || input.validity.valid) return;
@@ -2049,7 +2056,56 @@ function wireWorkoutEvents() {
     };
   });
 
-  document.querySelectorAll("input[data-set-weight]").forEach((inp) =>
+  editor.querySelectorAll("[data-del-wk]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const s = store.get();
+      const wk = getDay(s, currentDay).workouts[+b.dataset.delWk];
+      const name = wk ? wk.name : "упражнение";
+      if (!confirm(`Удалить «${name}» из тренировки?`)) return;
+      const workouts = getDay(s, currentDay).workouts;
+      const removed = Number(b.dataset.delWk);
+      const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
+      workouts.splice(removed, 1);
+      expandedWorkoutByDay.set(currentDay, expanded === removed ? -1 : expanded - Number(expanded > removed));
+      saveState(s);
+      renderWorkoutDetail();
+    })
+  );
+
+  editor.querySelectorAll("[data-swipe-row]").forEach(bindSetRow);
+}
+
+function bindSetRow(row) {
+  // степпер — обновление на месте, без перерисовки
+  row.querySelectorAll(".step").forEach((b) =>
+    b.addEventListener("click", () => {
+      const wk = +b.dataset.wk, si = +b.dataset.set, d = +b.dataset.d;
+      const s = store.get();
+      const day = getDay(s, currentDay);
+      let v = (day.workouts[wk].sets[si] || 0) + d;
+      if (v < 0) v = 0;
+      day.workouts[wk].sets[si] = v;
+      saveState(s);
+      document.getElementById(`val-${wk}-${si}`).value = v;
+      refreshWorkoutSummary(s, wk);
+    })
+  );
+
+  row.querySelectorAll(".reps-input").forEach((inp) => {
+    inp.addEventListener("focus", () => inp.select());
+    inp.addEventListener("change", () => {
+      const wk = +inp.dataset.wk, si = +inp.dataset.set;
+      const s = store.get();
+      const day = getDay(s, currentDay);
+      const v = Math.max(0, parseInt(inp.value, 10) || 0);
+      day.workouts[wk].sets[si] = v;
+      inp.value = v;
+      saveState(s);
+      refreshWorkoutSummary(s, wk);
+    });
+  });
+
+  row.querySelectorAll("input[data-set-weight]").forEach((inp) =>
     inp.addEventListener("change", () => {
       const s = store.get();
       const workout = getDay(s, currentDay).workouts[+inp.dataset.setWeightWk];
@@ -2068,23 +2124,7 @@ function wireWorkoutEvents() {
     })
   );
 
-  document.querySelectorAll("[data-del-wk]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const s = store.get();
-      const wk = getDay(s, currentDay).workouts[+b.dataset.delWk];
-      const name = wk ? wk.name : "упражнение";
-      if (!confirm(`Удалить «${name}» из тренировки?`)) return;
-      const workouts = getDay(s, currentDay).workouts;
-      const removed = Number(b.dataset.delWk);
-      const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
-      workouts.splice(removed, 1);
-      expandedWorkoutByDay.set(currentDay, expanded === removed ? -1 : expanded - Number(expanded > removed));
-      saveState(s);
-      renderWorkoutDetail();
-    })
-  );
-
-  document.querySelectorAll("[data-delset]").forEach((b) =>
+  row.querySelectorAll("[data-delset]").forEach((b) =>
     b.addEventListener("click", () => {
       const s = store.get();
       const workout = getDay(s, currentDay).workouts[+b.dataset.delsetWk];
@@ -2093,44 +2133,59 @@ function wireWorkoutEvents() {
       if (Array.isArray(workout.setWeights)) workout.setWeights.splice(+b.dataset.delset, 1);
       if (!workout.sets.length) workout.sets.push(0);
       saveState(s);
-      renderWorkoutDetail();
+      const list = row.parentElement;
+      const from = Number(b.dataset.delset);
+      const index = Number(b.dataset.delsetWk);
+      for (const sibling of [...list.querySelectorAll("[data-swipe-row]")].slice(from)) sibling.remove();
+      for (let si = from; si < workout.sets.length; si++) {
+        list.insertAdjacentHTML("beforeend", setRowHtml(workout, index, si));
+        bindSetRow(list.lastElementChild);
+      }
+      refreshWorkoutSummary(s, index);
     })
   );
 
-  wireSetSwipe();
+  wireSetSwipe(row);
 }
 
-function wireSetSwipe() {
-  document.querySelectorAll("[data-swipe-row]").forEach((row) => {
-    const content = row.querySelector("[data-swipe-content]");
-    let startX = 0, startY = 0, dx = 0, dragging = false;
-    const close = () => {
-      row.classList.remove("open");
-      content.style.transform = "";
-    };
-    content.addEventListener("touchstart", (e) => {
-      const t = e.touches[0];
-      startX = t.clientX;
-      startY = t.clientY;
-      dx = 0;
-      dragging = true;
-    }, { passive: true });
-    content.addEventListener("touchmove", (e) => {
-      if (!dragging) return;
-      const t = e.touches[0];
-      dx = t.clientX - startX;
-      const dy = Math.abs(t.clientY - startY);
-      if (dy > Math.abs(dx)) return;
-      const x = Math.max(-92, Math.min(0, dx));
-      content.style.transform = `translateX(${x}px)`;
-    }, { passive: true });
-    content.addEventListener("touchend", () => {
-      dragging = false;
-      if (dx < -44) row.classList.add("open");
-      else close();
-      content.style.transform = "";
-    });
+function wireSetSwipe(row) {
+  const content = row.querySelector("[data-swipe-content]");
+  let startX = 0, startY = 0, dx = 0, dragging = false;
+  const close = () => {
+    row.classList.remove("open");
+    content.style.transform = "";
+  };
+  content.addEventListener("touchstart", (e) => {
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = t.clientY;
+    dx = 0;
+    dragging = true;
+  }, { passive: true });
+  content.addEventListener("touchmove", (e) => {
+    if (!dragging) return;
+    const t = e.touches[0];
+    dx = t.clientX - startX;
+    const dy = Math.abs(t.clientY - startY);
+    if (dy > Math.abs(dx)) return;
+    const x = Math.max(-92, Math.min(0, dx));
+    content.style.transform = `translateX(${x}px)`;
+  }, { passive: true });
+  content.addEventListener("touchend", () => {
+    dragging = false;
+    if (dx < -44) row.classList.add("open");
+    else close();
+    content.style.transform = "";
   });
+}
+
+function habitMeta(done, streak) {
+  const status = done ? "Выполнено" : "Каждый день";
+  return streak ? `${status} · серия ${streak} ${pluralRu(streak, "день", "дня", "дней")}` : status;
+}
+
+function weeklyRemaining(total, target) {
+  return total >= target ? "Цель недели выполнена" : `Ещё ${target - total} ${pluralRu(target - total, "практика", "практики", "практик")}`;
 }
 
 function renderHabits() {
@@ -2146,7 +2201,7 @@ function renderHabits() {
     const streak = L.habitStreak(s.days, h.id, currentDay);
     return `<button class="habit ${done ? "done" : ""}" data-habit="${esc(h.id)}" aria-pressed="${done}" ${future ? "disabled" : ""}>
       <span class="habit-symbol ${esc(h.category || "mind")}">${h.category === "body" ? "↗" : h.id === "chess" ? "♞" : h.id === "fr" ? "Aa" : h.id === "reading" ? "≡" : String(index + 1).padStart(2, "0")}</span>
-      <span class="habit-copy"><span class="h-name">${esc(h.name)}</span><span class="habit-meta">${done ? "Выполнено" : "Каждый день"}${streak ? ` · серия ${streak} ${pluralRu(streak, "день", "дня", "дней")}` : ""}</span></span>
+      <span class="habit-copy"><span class="h-name">${esc(h.name)}</span><span class="habit-meta">${habitMeta(done, streak)}</span></span>
       <span class="check">${ICON.check}</span>
     </button>`;
   };
@@ -2156,7 +2211,7 @@ function renderHabits() {
   ];
   document.getElementById("today-habits").innerHTML = `
     <section class="rhythm-hero" style="--day-progress:${percent}%">
-      <div class="rhythm-main"><div><h2>Привычки</h2><p>${future ? "План на день" : "Выполнено за день"}</p></div><div class="rhythm-score"><strong>${count}<span>/${daily.length}</span></strong></div></div>
+      <div class="rhythm-main"><div><h2>Привычки</h2><p>${future ? "План на день" : "Выполнено за день"}</p></div><div class="rhythm-score"><strong><b data-daily-count>${count}</b><span>/${daily.length}</span></strong></div></div>
       <div class="rhythm-track"><i></i></div>
     </section>
     ${groups.filter((g) => g.habits.length).map((g) => `<section class="habit-group"><div class="section-head"><h2>${g.title}</h2><span>Ежедневно</span></div><div class="card routine-card">${g.habits.map(row).join("")}</div></section>`).join("")}
@@ -2164,23 +2219,39 @@ function renderHabits() {
       const target = h.weeklyTarget || 3;
       const total = L.weeklyHabitCount(s.days, h.id, currentDay);
       const dates = L.weekDates(currentDay);
-      return `<section class="card weekly-card"><div class="weekly-head"><div><div class="eyebrow">За неделю</div><h2>${esc(h.name)}</h2><p>Минимум ${target} ${pluralRu(target, "раз", "раза", "раз")} в неделю</p></div><div class="weekly-score ${total >= target ? "complete" : ""}">${total}<span> / ${target}</span></div></div>
+      return `<section class="card weekly-card"><div class="weekly-head"><div><div class="eyebrow">За неделю</div><h2>${esc(h.name)}</h2><p>Минимум ${target} ${pluralRu(target, "раз", "раза", "раз")} в неделю</p></div><div class="weekly-score ${total >= target ? "complete" : ""}"><b data-weekly-count>${total}</b><span> / ${target}</span></div></div>
         <div class="week-days">${dates.map((iso, i) => `<button data-week-habit="${esc(h.id)}" data-week-date="${iso}" class="week-day ${s.days[iso]?.habits?.[h.id] ? "done" : ""} ${iso === currentDay ? "selected" : ""}" aria-label="${esc(h.name)}: ${shortDate(iso)}" aria-pressed="${!!s.days[iso]?.habits?.[h.id]}" ${iso > todayISO() ? "disabled" : ""}><span>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</span><b>${s.days[iso]?.habits?.[h.id] ? ICON.check : L.parseISO(iso).getDate()}</b></button>`).join("")}</div>
-        <div class="weekly-foot">${dayMonth(dates[0])} — ${dayMonth(dates[6])}<span>${total >= target ? "Цель недели выполнена" : `Ещё ${target - total} ${pluralRu(target - total, "практика", "практики", "практик")}`}</span></div>
+        <div class="weekly-foot">${dayMonth(dates[0])} — ${dayMonth(dates[6])}<span>${weeklyRemaining(total, target)}</span></div>
       </section>`;
     }).join("")}`;
-  const toggle = (id, date) => {
+  const toggle = (btn, id, date) => {
     if (date > todayISO()) return;
     const st = store.get();
     const d = getDay(st, date);
-    d.habits[id] = !d.habits[id];
+    const done = !d.habits[id];
+    d.habits[id] = done;
     saveState(st);
-    renderHabits();
-    if (calendarOpen) { document.getElementById("day-calendar-layer").innerHTML = calendarHtml(st, currentDay); wireDayCalendar(); }
-    if (date === todayISO() && daily.length && daily.every((h) => d.habits[h.id]) && d.habits[id] && daily.some((h) => h.id === id)) celebrate();
+    btn.classList.toggle("done", done);
+    btn.setAttribute("aria-pressed", String(done));
+    if (btn.hasAttribute("data-week-habit")) {
+      const card = btn.closest(".weekly-card");
+      const target = weekly.find(h => h.id === id).weeklyTarget || 3;
+      const total = L.weeklyHabitCount(st.days, id, currentDay);
+      btn.querySelector("b").innerHTML = done ? ICON.check : L.parseISO(date).getDate();
+      card.querySelector("[data-weekly-count]").textContent = total;
+      card.querySelector(".weekly-score").classList.toggle("complete", total >= target);
+      card.querySelector(".weekly-foot span").textContent = weeklyRemaining(total, target);
+    } else {
+      btn.querySelector(".habit-meta").textContent = habitMeta(done, L.habitStreak(st.days, id, date));
+      const completed = daily.filter(h => d.habits[h.id]).length;
+      screens.today.querySelector("[data-daily-count]").textContent = completed;
+      screens.today.querySelector(".rhythm-hero").style.setProperty("--day-progress", (100 * completed / daily.length) + "%");
+      if (date === todayISO() && done && completed === daily.length && !matchMedia("(prefers-reduced-motion: reduce)").matches) celebrate();
+    }
+    refreshOpenCalendar(st);
   };
-  screens.today.querySelectorAll("[data-habit]").forEach((btn) => btn.addEventListener("click", () => toggle(btn.dataset.habit, currentDay)));
-  screens.today.querySelectorAll("[data-week-habit]").forEach((btn) => btn.addEventListener("click", () => toggle(btn.dataset.weekHabit, btn.dataset.weekDate)));
+  screens.today.querySelectorAll("[data-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.habit, currentDay));
+  screens.today.querySelectorAll("[data-week-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.weekHabit, btn.dataset.weekDate));
 }
 
 function renderNote() {
@@ -3271,7 +3342,11 @@ setInterval(() => {
   const nextPhoto = challengePhotoIndex();
   if (nextPhoto === renderedChallengePhoto) return;
   renderedChallengePhoto = nextPhoto;
-  if (!screens.today.classList.contains("hidden") && todayRoute === "main") renderToday();
+  const hero = screens.today.querySelector(".counter.hero[data-open-challenge]");
+  if (hero) {
+    for (const token of [...hero.classList]) if (token.startsWith("challenge-photo-")) hero.classList.remove(token);
+    hero.classList.add("challenge-photo-" + nextPhoto);
+  }
 }, 60 * 1000);
 
 if ("serviceWorker" in navigator) {
