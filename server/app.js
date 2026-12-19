@@ -29,7 +29,7 @@ function readBody(req, maxBody) {
 }
 
 export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
-  fatsecret = null, diary = null, activity = createActivityReader() }) {
+  fatsecret = null, diary = null, activity = createActivityReader(), legacyDuolingo = "" }) {
   const cors = {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
@@ -85,7 +85,7 @@ export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
 
     if (path.startsWith("/integrations/")) {
       res.setHeader("Cache-Control", "no-store");
-      await handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity });
+      await handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity, legacyDuolingo });
       return;
     }
 
@@ -93,7 +93,7 @@ export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
   };
 }
 
-async function handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity }) {
+async function handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity, legacyDuolingo }) {
   const send = (status, data) => sendJson(res, status, data, cors);
   if (!allow(req.socket.remoteAddress || "unknown")) return send(429, { error: "rate limited" });
   const provided = extractBearer(req.headers.authorization);
@@ -150,9 +150,10 @@ async function handleIntegration(req, res, { db, token, maxBody, cors, allow, pa
       return send(200, { key });
     }
     if (path === "/integrations/activity" && req.method === "GET") {
-      const username = (url.searchParams.get("username") || "").toLowerCase();
+      const username = (url.searchParams.get("username") ?? (account === "legacy" ? legacyDuolingo : "")).toLowerCase();
+      if (!username) return send(200, { username: "", streak: null });
       if (!/^[a-z0-9_-][a-z0-9_.-]{0,39}$/.test(username)) return send(400, { error: "invalid username" });
-      return send(200, await activity.duolingo(username));
+      return send(200, { username, ...(await activity.duolingo(username)) });
     }
     if (path === "/integrations/fatsecret" && req.method === "GET") {
       const date = url.searchParams.get("date");

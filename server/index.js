@@ -17,6 +17,7 @@ const app = createApp({
   maxBody: cfg.maxBody,
   allow,
   fatsecret,
+  legacyDuolingo: cfg.legacyDuolingo,
   diary: cfg.fatsecretDiary ? createFatSecretDiary(cfg.fatsecretDiary) : null,
 });
 

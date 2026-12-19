@@ -49,6 +49,8 @@ npm test
 
 Префикс `/trackerapi/` срезается прокси — Node видит `/health`, `/state`.
 
+Для личной установки можно задать `TRACKER_LEGACY_DUOLINGO` с именем публичного профиля владельца. Трекер подхватит его при открытии с основным токеном синхронизации, если профиль Duolingo ещё не задан. Зарегистрированным аккаунтам эта настройка не передаётся.
+
 ## Дневник FatSecret
 
 Задай на сервере `FATSECRET_OAUTH_KEY` и `FATSECRET_OAUTH_SECRET` для приложения с доступом к [трёхсторонней авторизации FatSecret OAuth 1.0](https://platform.fatsecret.com/docs/guides/authentication/oauth1/three-legged). Существующие `FATSECRET_CLIENT_ID` и `FATSECRET_CLIENT_SECRET` обслуживают поиск продуктов через OAuth 2.0. Для подключения личного дневника перезапусти сервер с новыми переменными и заверши авторизацию из «Настройки → Подключения».

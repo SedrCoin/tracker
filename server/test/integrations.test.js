@@ -16,7 +16,11 @@ test("phone key only submits observations for its own tracker and does not expos
     finish: async () => ({ token: "access", secret: "private" }),
     read: async () => ({ lunch: [{ name: "Apple", kcal: 80 }] }),
   };
-  const handler = createApp({ db, diary, token: "admin", allowOrigin: "https://tracker.example", maxBody: 8192 });
+  const handler = createApp({
+    db, diary, token: "admin", allowOrigin: "https://tracker.example", maxBody: 8192,
+    legacyDuolingo: "owner-profile",
+    activity: { async duolingo() { return { streak: { count: 310, date: yesterday } }; } },
+  });
   const server = createServer(handler);
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -31,6 +35,11 @@ test("phone key only submits observations for its own tracker and does not expos
   assert.match(phone.key, /^phone_[0-9a-f]{64}$/);
   assert.equal((await call("/state", phone.key)).status, 401);
   assert.equal((await call("/integrations/fatsecret", phone.key)).status, 401);
+  assert.deepEqual(await (await call("/integrations/activity", account.token)).json(), { username: "", streak: null });
+  assert.deepEqual(await (await call("/integrations/activity", "admin")).json(), {
+    username: "owner-profile", streak: { count: 310, date: yesterday },
+  });
+  assert.deepEqual(await (await call("/integrations/activity?username=", "admin")).json(), { username: "", streak: null });
   assert.equal((await call("/integrations/fitmind", account.token, { date: today })).status, 401);
   assert.equal((await call("/integrations/fitmind", phone.key, { date: "2026-02-31" })).status, 400);
   assert.equal((await call("/integrations/fitmind", phone.key, { dates: [today, today] })).status, 200);

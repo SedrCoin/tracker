@@ -11,6 +11,8 @@ test("Duolingo preserves 310 days without filling the calendar or counting a fre
   state.settings.integrations = { duolingo: "public-user" };
   assert.equal(applyDuolingo(state, "public-user", { count: 310, date: yesterday }, today), true);
   assert.equal(displayedHabitStreak(state, "fr", today, today), 310);
+  assert.equal(displayedHabitStreak(state, "fr", yesterday, today), 310);
+  assert.equal(displayedHabitStreak(state, "fr", "2026-12-18", today), 0);
   assert.equal(habitDone(state.days[yesterday], "fr"), true);
   assert.equal(habitDone(state.days[today], "fr"), false);
   assert.equal(habitDone(state.days["2026-12-18"], "fr"), false);

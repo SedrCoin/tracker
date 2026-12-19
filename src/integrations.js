@@ -46,10 +46,10 @@ export function applyChess(state, streak, today) {
 
 export function displayedHabitStreak(state, id, date, today) {
   const local = habitStreak(state.days, id, date);
-  if (id === integrationHabit(state, "fr")?.id && date === today &&
+  if (id === integrationHabit(state, "fr")?.id && date <= today &&
       state.settings.integrations?.duolingo === state.duolingoSeries?.username) {
     const snapshot = state.duolingoSeries?.streak;
-    if (!snapshot) return local;
+    if (!snapshot || snapshot.date > date) return local;
     let count = snapshot.count;
     for (let day = addDays(snapshot.date, 1); day <= date && state.days[day]?.habits?.[id] === true; day = addDays(day, 1)) {
       count += 1;

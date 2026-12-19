@@ -1,12 +1,12 @@
-const CACHE = "tracker-v39";
+const CACHE = "tracker-v40";
 const ASSETS = [
   ".",
   "index.html",
   "challenge.html?v=20261006-02",
   "challenge.html",
   "styles.css?v=20261127-05",
-  "src/app.js?v=20261220-02",
-  "src/integrations.js?v=20261220-02",
+  "src/app.js?v=20261220-03",
+  "src/integrations.js?v=20261220-03",
   "src/challenge-lite.js?v=20261006-02",
   "src/challenge-catalog.js",
   "src/logic.js",
@@ -58,7 +58,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("Authorization")) return;
   e.respondWith(
-    fetch(req)
+    fetch(req, req.mode === "navigate" ? { cache: "reload" } : undefined)
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});

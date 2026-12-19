@@ -11,7 +11,7 @@ import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardi
 import { glassTabs } from "./glass-tabs.js";
 import {
   applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
-} from "./integrations.js?v=20261220-02";
+} from "./integrations.js?v=20261220-03";
 
 const selectTabLens = glassTabs(document.getElementById("tabbar"));
 let preferredBodySide = null;
@@ -37,7 +37,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261220-02";
+const APP_VERSION = "20261220-03";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -85,7 +85,9 @@ async function refreshActivity(force = false) {
   lastActivityRefresh = Date.now();
   const config = syncCfg;
   const username = store.get().settings.integrations?.duolingo;
-  const duo = username ? fetchIntegration(config, "activity?" + new URLSearchParams({ username })) : null;
+  const duo = username === "" ? null : fetchIntegration(config, username
+    ? "activity?" + new URLSearchParams({ username })
+    : "activity");
   activityRefresh = Promise.allSettled([
     duo,
     fetchIntegration(config, "chess"),
@@ -95,8 +97,14 @@ async function refreshActivity(force = false) {
     const state = store.get();
     const today = todayISO();
     lastIntegrationError = [duolingo, chess, fitmind].some(result => result.status === "rejected");
-    const duoChanged = duolingo.value && state.settings.integrations?.duolingo === username &&
-      applyDuolingo(state, username, duolingo.value.streak, today);
+    let duoChanged = false;
+    if (duolingo.value?.username && state.settings.integrations?.duolingo === username) {
+      if (username === undefined) {
+        (state.settings.integrations ||= {}).duolingo = duolingo.value.username;
+        duoChanged = true;
+      }
+      duoChanged = applyDuolingo(state, duolingo.value.username, duolingo.value.streak, today) || duoChanged;
+    }
     const chessChanged = chess.value && applyChess(state, chess.value.streak, today);
     const fitmindChanged = fitmind.value && markImportedDates(state, "meditation", "FitMind", fitmind.value.dates, today);
     if (duoChanged || chessChanged || fitmindChanged) {

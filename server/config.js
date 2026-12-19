@@ -17,6 +17,7 @@ export function loadConfig(env = process.env) {
     allowOrigin: env.ALLOW_ORIGIN || "https://sedrcoin.github.io",
     maxBody: Number(env.MAX_BODY || 2_000_000),
     fatsecret,
+    legacyDuolingo: env.TRACKER_LEGACY_DUOLINGO || "",
     fatsecretDiary: env.FATSECRET_OAUTH_KEY && env.FATSECRET_OAUTH_SECRET
       ? { key: env.FATSECRET_OAUTH_KEY, secret: env.FATSECRET_OAUTH_SECRET }
       : null,
