@@ -1,4 +1,4 @@
-import { addDays } from "./logic.js";
+import { addDays, completedHabitIds } from "./logic.js";
 import { SUMMIT_COLORS } from "./progress-art.js";
 import { MAX_PHRASE_LENGTH, PHRASE_BACKGROUND, DEFAULT_PHRASES, validateMapPhrase, phraseArtwork } from "./map-phrases.js?v=20261006-02";
 
@@ -51,8 +51,7 @@ export function collectMapSources(state = {}, today) {
         : (String(workout.value ?? "").trim() ? 1 : 0);
       source.total = Math.min(MAX, source.total + value);
     }
-    for (const [id, done] of Object.entries(day.habits || {})) {
-      if (done !== true) continue;
+    for (const id of completedHabitIds(day)) {
       if (!habits.has(id)) habits.set(id, {
         id: `habit:${id}`, name: `Привычка из архива (${id})`,
         group: "Привычки", kind: "days", total: 0, cellsPerUnit: 10,

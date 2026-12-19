@@ -1,4 +1,6 @@
 import { extractBearer, tokenMatches } from "./auth.js";
+import { randomBytes } from "node:crypto";
+import { createActivityReader, validActivityDate } from "./activity.js";
 
 function sendJson(res, status, obj, cors) {
   res.writeHead(status, { "Content-Type": "application/json", ...cors });
@@ -26,7 +28,8 @@ function readBody(req, maxBody) {
   });
 }
 
-export function createApp({ db, token, allowOrigin, maxBody, allow = () => true, fatsecret = null }) {
+export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
+  fatsecret = null, diary = null, activity = createActivityReader() }) {
   const cors = {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
@@ -80,8 +83,114 @@ export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
       return;
     }
 
+    if (path.startsWith("/integrations/")) {
+      res.setHeader("Cache-Control", "no-store");
+      await handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity });
+      return;
+    }
+
     sendJson(res, 404, { error: "not found" }, cors);
   };
+}
+
+async function handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity }) {
+  const send = (status, data) => sendJson(res, status, data, cors);
+  if (!allow(req.socket.remoteAddress || "unknown")) return send(429, { error: "rate limited" });
+  const provided = extractBearer(req.headers.authorization);
+  const account = tokenMatches(token, provided) ? "legacy" : db.getUserByToken(provided)?.id;
+  const phoneUpload = ["/integrations/fitmind", "/integrations/chess"].includes(path) && req.method === "POST";
+  const keyAccount = phoneUpload ? db.findPhoneAccount(provided) : null;
+  if (phoneUpload ? !keyAccount : !account) return send(401, { error: "unauthorized" });
+  let body = {};
+  if (req.method === "POST") {
+    try {
+      body = await readJson(req, Math.min(maxBody, 8192)) || {};
+    } catch (error) {
+      return send(error.code === "TOO_LARGE" ? 413 : 400, { error: "invalid payload" });
+    }
+  }
+  const linked = db.getIntegrations(keyAccount || account);
+  const latest = new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
+  try {
+    if (phoneUpload && !db.findPhoneAccount(provided)) return send(401, { error: "unauthorized" });
+    if (path === "/integrations/fitmind" && phoneUpload) {
+      const dates = Array.isArray(body.dates) ? body.dates : [body.date];
+      if (dates.length > 90 || !dates.every(date => validActivityDate(date) && date <= latest)) {
+        return send(400, { error: "invalid dates" });
+      }
+      const previous = linked.fitmindDates || [];
+      const merged = [...new Set([...previous, ...dates])].sort();
+      if (merged.length !== previous.length) db.updateIntegrations(keyAccount, { fitmindDates: merged });
+      return send(200, { ok: true });
+    }
+    if (path === "/integrations/fitmind" && req.method === "GET") {
+      return send(200, { dates: linked.fitmindDates || [] });
+    }
+    if (path === "/integrations/chess" && phoneUpload) {
+      const { date, count, done } = body;
+      if (!validActivityDate(date) || date > latest || !Number.isSafeInteger(count) || count < 0 ||
+          count > 100_000 || (done !== undefined && typeof done !== "boolean") || (done && count === 0)) {
+        return send(400, { error: "invalid streak" });
+      }
+      const state = keyAccount === "legacy" ? db.getState().state : db.getUserState(keyAccount).state;
+      const previous = linked.chessStreak || state?.chessSeries;
+      if (!previous || date >= previous.date) {
+        const incremented = previous && date <= addDays(previous.date, 1) && count === previous.count + 1;
+        const completed = (done ?? incremented) || (previous?.date === date && previous.done && previous.count === count);
+        db.updateIntegrations(keyAccount, { chessStreak: { date, count, done: !!completed } });
+      }
+      return send(200, { ok: true });
+    }
+    if (path === "/integrations/chess" && req.method === "GET") {
+      return send(200, { streak: linked.chessStreak || null });
+    }
+    if (path === "/integrations/phone-key" && req.method === "POST") {
+      const key = linked.phoneKey || "phone_" + randomBytes(32).toString("hex");
+      if (!linked.phoneKey) db.updateIntegrations(account, { phoneKey: key });
+      return send(200, { key });
+    }
+    if (path === "/integrations/activity" && req.method === "GET") {
+      const username = (url.searchParams.get("username") || "").toLowerCase();
+      if (!/^[a-z0-9_-][a-z0-9_.-]{0,39}$/.test(username)) return send(400, { error: "invalid username" });
+      return send(200, await activity.duolingo(username));
+    }
+    if (path === "/integrations/fatsecret" && req.method === "GET") {
+      const date = url.searchParams.get("date");
+      if (!date) return send(200, { available: !!diary, connected: !!diary && !!linked.fatsecret });
+      if (!diary || !linked.fatsecret) return send(409, { error: "diary not connected" });
+      if (!validActivityDate(date) || date > latest) return send(400, { error: "invalid date" });
+      return send(200, { meals: await diary.read(linked.fatsecret, date) });
+    }
+    if (path === "/integrations/fatsecret" && req.method === "POST") {
+      if (!diary) return send(503, { error: "diary not configured" });
+      if (body.action === "start") {
+        const { pending, authorizeUrl } = await diary.start();
+        db.updateIntegrations(account, { fatsecretPending: { ...pending, until: Date.now() + 15 * 60_000 } });
+        return send(200, { authorizeUrl });
+      }
+      if (body.action === "disconnect") {
+        db.updateIntegrations(account, { fatsecret: null, fatsecretPending: null });
+        return send(200, { connected: false });
+      }
+      if (body.action === "finish") {
+        const pending = linked.fatsecretPending;
+        if (!pending || pending.until <= Date.now()) return send(409, { error: "authorization expired" });
+        if (typeof body.verifier !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.verifier)) {
+          return send(400, { error: "invalid code" });
+        }
+        const access = await diary.finish(pending, body.verifier);
+        if (pending.token !== db.getIntegrations(account).fatsecretPending?.token) {
+          return send(409, { error: "authorization expired" });
+        }
+        db.updateIntegrations(account, { fatsecret: access, fatsecretPending: null });
+        return send(200, { connected: true });
+      }
+      return send(400, { error: "invalid action" });
+    }
+    return send(404, { error: "not found" });
+  } catch (error) {
+    return send(error.status === 404 ? 404 : 502, { error: "provider unavailable" });
+  }
 }
 
 async function readJson(req, maxBody) {

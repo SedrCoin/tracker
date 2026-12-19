@@ -1,11 +1,12 @@
-const CACHE = "tracker-v37";
+const CACHE = "tracker-v38";
 const ASSETS = [
   ".",
   "index.html",
   "challenge.html?v=20261006-02",
   "challenge.html",
   "styles.css?v=20261127-05",
-  "src/app.js?v=20261127-05",
+  "src/app.js?v=20261220-01",
+  "src/integrations.js",
   "src/challenge-lite.js?v=20261006-02",
   "src/challenge-catalog.js",
   "src/logic.js",
@@ -54,7 +55,7 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin) return;
+  if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("Authorization")) return;
   e.respondWith(
     fetch(req)
       .then((res) => {

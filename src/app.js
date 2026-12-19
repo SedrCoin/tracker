@@ -9,6 +9,9 @@ import { createProgressMap } from "./progress-map.js?v=20261006-02";
 import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-05";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
 import { glassTabs } from "./glass-tabs.js";
+import {
+  applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
+} from "./integrations.js";
 
 const selectTabLens = glassTabs(document.getElementById("tabbar"));
 let preferredBodySide = null;
@@ -34,7 +37,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261127-05";
+const APP_VERSION = "20261220-01";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -68,6 +71,71 @@ const MEASUREMENT_FIELDS = [
 let addingMeal = null; // ключ приёма с открытой панелью добавления
 let selectedFood = null; // выбранный из поиска продукт { id, name, per100g }
 let manualOpen = false;
+let activityRefresh;
+let lastActivityRefresh = 0;
+let lastIntegrationError = false;
+const diaryDays = new Map();
+let diaryStatus = null;
+let diaryAuthUrl = "";
+
+async function refreshActivity(force = false) {
+  if (!Sync.isConfigured(syncCfg)) return;
+  if (activityRefresh) return activityRefresh;
+  if (!force && Date.now() - lastActivityRefresh < 60_000) return;
+  lastActivityRefresh = Date.now();
+  const config = syncCfg;
+  const username = store.get().settings.integrations?.duolingo;
+  const duo = username ? fetchIntegration(config, "activity?" + new URLSearchParams({ username })) : null;
+  activityRefresh = Promise.allSettled([
+    duo,
+    fetchIntegration(config, "chess"),
+    fetchIntegration(config, "fitmind"),
+  ]).then(([duolingo, chess, fitmind]) => {
+    if (syncCfg !== config) return;
+    const state = store.get();
+    const today = todayISO();
+    lastIntegrationError = [duolingo, chess, fitmind].some(result => result.status === "rejected");
+    const duoChanged = duolingo.value && state.settings.integrations?.duolingo === username &&
+      applyDuolingo(state, username, duolingo.value.streak, today);
+    const chessChanged = chess.value && applyChess(state, chess.value.streak, today);
+    const fitmindChanged = fitmind.value && markImportedDates(state, "meditation", "FitMind", fitmind.value.dates, today);
+    if (duoChanged || chessChanged || fitmindChanged) {
+      saveState(state);
+      if (currentTab === "today" && document.getElementById("today-habits")) {
+        renderHabits();
+        refreshOpenCalendar(state);
+      }
+      if (currentTab === "stats") renderStats();
+    }
+  }).finally(() => { activityRefresh = null; });
+  return activityRefresh;
+}
+
+function refreshDiary(date = currentDay, force = false) {
+  if (!Sync.isConfigured(syncCfg) || date > todayISO() || diaryStatus?.connected === false) return;
+  const previous = diaryDays.get(date);
+  if (previous?.pending || (!force && previous?.until > Date.now())) return previous.pending;
+  const config = syncCfg;
+  const entry = { meals: previous?.meals, until: Date.now() + 60_000 };
+  diaryDays.set(date, entry);
+  if (diaryDays.size > 35) diaryDays.delete(diaryDays.keys().next().value);
+  entry.pending = fetchIntegration(config, "fatsecret?" + new URLSearchParams({ date })).then(({ meals }) => {
+    if (syncCfg !== config || diaryDays.get(date) !== entry) return;
+    entry.meals = meals;
+    if (currentTab !== "today" || date !== currentDay) return;
+    if (document.getElementById("today-nutrition")) renderNutrition();
+    if (document.getElementById("nutrition-detail") && !addingMeal) renderNutritionDetail();
+    refreshOpenCalendar(store.get());
+  }).catch(error => {
+    if (syncCfg !== config || diaryDays.get(date) !== entry) return;
+    if (error.status === 409) diaryStatus = { connected: false };
+    else entry.error = true;
+    if (currentTab === "today" && date === currentDay && document.getElementById("nutrition-detail") && !addingMeal) {
+      renderNutritionDetail();
+    }
+  }).finally(() => { entry.pending = null; });
+  return entry.pending;
+}
 
 // Локальная запись + отложенная отправка на сервер.
 function saveState(state) {
@@ -637,7 +705,10 @@ function renderToday() {
     e.stopPropagation();
     if (!Sync.isConfigured(syncCfg)) { show("settings"); notify("Подключи синхронизацию в настройках", "warn"); return; }
     await pushNow();
-    notify(syncStatus === "ok" ? "Данные синхронизированы" : "Нет связи с сервером. Данные сохранены на устройстве", syncStatus === "ok" ? "ok" : "warn");
+    await Promise.all([refreshActivity(true), refreshDiary(currentDay, true)]);
+    notify(syncStatus !== "ok" ? "Нет связи с сервером. Данные сохранены на устройстве" :
+      lastIntegrationError ? "Часть подключений пока недоступна" : "Данные синхронизированы",
+      syncStatus === "ok" && !lastIntegrationError ? "ok" : "warn");
     renderToday();
   });
   document.getElementById("open-calendar").addEventListener("click", () => {
@@ -666,6 +737,7 @@ function renderToday() {
   renderWorkouts();
   renderMeasurements();
   renderNutrition();
+  refreshDiary();
   renderHabits();
   renderNote();
 }
@@ -915,9 +987,9 @@ function measurementForDate(state, iso) {
 function dayHasActivity(state, iso) {
   const d = state.days[iso];
   const hasWorkout = !!(d && (d.workouts || []).length);
-  const hasHabit = !!(d && d.habits && Object.values(d.habits).some(Boolean));
+  const hasHabit = L.completedHabitIds(d).length > 0;
   const hasNote = !!(d && (d.note || "").trim());
-  const hasNutrition = !!(d && L.dayNutritionTotals(d).kcal);
+  const hasNutrition = L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal > 0;
   const hasWeight = (state.weighIns || []).some((w) => w.date === iso);
   const hasMeasurement = ensureMeasurements(state).some((m) => m.date === iso);
   const hasChallenge = ensureChallenges(state).some((ch) => ch.checks && ch.checks[iso] === true);
@@ -928,8 +1000,8 @@ function dayActivityLevel(state, iso) {
   const d = state.days[iso] || {};
   let level = 0;
   if ((d.workouts || []).length) level += 1;
-  if (d.habits && Object.values(d.habits).some(Boolean)) level += 1;
-  if (L.dayNutritionTotals(d).kcal) level += 1;
+  if (L.completedHabitIds(d).length) level += 1;
+  if (L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal) level += 1;
   if ((state.weighIns || []).some((w) => w.date === iso)) level += 1;
   if (ensureMeasurements(state).some((m) => m.date === iso)) level += 1;
   if (ensureChallenges(state).some((ch) => ch.checks && ch.checks[iso] === true)) level += 1;
@@ -1003,7 +1075,7 @@ function wireDayCalendar() {
 
 function ensureNutrition(day) {
   if (!day.nutrition || !day.nutrition.meals) {
-    day.nutrition = { meals: { breakfast: [], lunch: [], dinner: [], snack: [] } };
+    day.nutrition = { meals: manualNutritionMeals(day.nutrition) };
   }
   return day.nutrition;
 }
@@ -1112,8 +1184,10 @@ async function foodGet(id) {
 
 function renderNutrition() {
   const s = store.get();
-  const day = getDay(s, currentDay);
-  ensureNutrition(day);
+  const manual = getDay(s, currentDay);
+  ensureNutrition(manual);
+  const imported = diaryDays.get(currentDay)?.meals;
+  const day = withDiaryMeals(manual, imported);
   const totals = L.dayNutritionTotals(day);
   const mealSummary = MEALS.map((m) => {
     const entries = day.nutrition.meals[m.key] || [];
@@ -1158,21 +1232,28 @@ function renderNutrition() {
 function renderNutritionDetailScreen() {
   renderDetailShell({ title: "Питание", sub: `${weekday(currentDay)}, ${dayMonth(currentDay)}`, accent: "nutrition", bodyId: "nutrition-detail" });
   renderNutritionDetail();
+  refreshDiary();
 }
 
 function renderNutritionDetail() {
   const s = store.get();
-  const day = getDay(s, currentDay);
-  ensureNutrition(day);
+  const manual = getDay(s, currentDay);
+  ensureNutrition(manual);
+  const diary = diaryDays.get(currentDay);
+  const day = withDiaryMeals(manual, diary?.meals);
   const totals = L.dayNutritionTotals(day);
   const mealsHtml = MEALS.map((m) => {
     const entries = day.nutrition.meals[m.key] || [];
     const sub = entries.reduce((a, e) => a + (e.kcal || 0), 0);
     const rows = entries
       .map(
-        (e, i) => `<div class="food-entry">
-          <div class="fe-main"><span class="fe-name">${esc(e.name)}</span><span class="fe-sub">${e.grams ? e.grams + " г · " : ""}${e.kcal} ккал</span></div>
-          <button class="x" data-del-food="${m.key}:${i}">${ICON.x}</button></div>`
+        (e, i) => {
+          const imported = i >= (manual.nutrition.meals[m.key] || []).length;
+          return `<div class="food-entry">
+            <div class="fe-main"><span class="fe-name">${esc(e.name)}</span><span class="fe-sub">${e.grams ? e.grams + " г · " : ""}${cardioNumber(e.kcal)} ккал${imported ? " · FatSecret" : ""}</span>
+            ${imported && e.portion && e.portion !== e.name ? `<span class="fe-sub">${esc(e.portion)}</span>` : ""}</div>
+            ${imported ? "" : `<button class="x" data-del-food="${m.key}:${i}" aria-label="Удалить ${esc(e.name)}">${ICON.x}</button>`}</div>`;
+        }
       )
       .join("");
     return `<div class="meal detail-panel">
@@ -1189,6 +1270,7 @@ function renderNutritionDetail() {
       <div><span>Жиры</span><b>${totals.f}</b></div>
       <div><span>Углеводы</span><b>${totals.c}</b></div>
     </div>
+    ${diary?.error ? '<p class="settings-help">Дневник FatSecret сейчас недоступен.</p>' : ""}
     ${mealsHtml}
   `;
 
@@ -2193,12 +2275,12 @@ function renderHabits() {
   const day = getDay(s, currentDay);
   const daily = s.habits.filter((h) => h.frequency !== "weekly");
   const weekly = s.habits.filter((h) => h.frequency === "weekly");
-  const count = daily.filter((h) => day.habits?.[h.id]).length;
+  const count = daily.filter(h => L.habitDone(day, h.id)).length;
   const percent = daily.length ? Math.round(count / daily.length * 100) : 0;
   const future = currentDay > todayISO();
   const row = (h, index) => {
-    const done = !!day.habits?.[h.id];
-    const streak = L.habitStreak(s.days, h.id, currentDay);
+    const done = L.habitDone(day, h.id);
+    const streak = displayedHabitStreak(s, h.id, currentDay, todayISO());
     return `<button class="habit ${done ? "done" : ""}" data-habit="${esc(h.id)}" aria-pressed="${done}" ${future ? "disabled" : ""}>
       <span class="habit-symbol ${esc(h.category || "mind")}">${h.category === "body" ? "↗" : h.id === "chess" ? "♞" : h.id === "fr" ? "Aa" : h.id === "reading" ? "≡" : String(index + 1).padStart(2, "0")}</span>
       <span class="habit-copy"><span class="h-name">${esc(h.name)}</span><span class="habit-meta">${habitMeta(done, streak)}</span></span>
@@ -2220,7 +2302,10 @@ function renderHabits() {
       const total = L.weeklyHabitCount(s.days, h.id, currentDay);
       const dates = L.weekDates(currentDay);
       return `<section class="card weekly-card"><div class="weekly-head"><div><div class="eyebrow">За неделю</div><h2>${esc(h.name)}</h2><p>Минимум ${target} ${pluralRu(target, "раз", "раза", "раз")} в неделю</p></div><div class="weekly-score ${total >= target ? "complete" : ""}"><b data-weekly-count>${total}</b><span> / ${target}</span></div></div>
-        <div class="week-days">${dates.map((iso, i) => `<button data-week-habit="${esc(h.id)}" data-week-date="${iso}" class="week-day ${s.days[iso]?.habits?.[h.id] ? "done" : ""} ${iso === currentDay ? "selected" : ""}" aria-label="${esc(h.name)}: ${shortDate(iso)}" aria-pressed="${!!s.days[iso]?.habits?.[h.id]}" ${iso > todayISO() ? "disabled" : ""}><span>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</span><b>${s.days[iso]?.habits?.[h.id] ? ICON.check : L.parseISO(iso).getDate()}</b></button>`).join("")}</div>
+        <div class="week-days">${dates.map((iso, i) => {
+          const done = L.habitDone(s.days[iso], h.id);
+          return `<button data-week-habit="${esc(h.id)}" data-week-date="${iso}" class="week-day ${done ? "done" : ""} ${iso === currentDay ? "selected" : ""}" aria-label="${esc(h.name)}: ${shortDate(iso)}" aria-pressed="${done}" ${iso > todayISO() ? "disabled" : ""}><span>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</span><b>${done ? ICON.check : L.parseISO(iso).getDate()}</b></button>`;
+        }).join("")}</div>
         <div class="weekly-foot">${dayMonth(dates[0])} — ${dayMonth(dates[6])}<span>${weeklyRemaining(total, target)}</span></div>
       </section>`;
     }).join("")}`;
@@ -2228,8 +2313,8 @@ function renderHabits() {
     if (date > todayISO()) return;
     const st = store.get();
     const d = getDay(st, date);
-    const done = !d.habits[id];
-    d.habits[id] = done;
+    const done = !L.habitDone(d, id);
+    (d.habits ||= {})[id] = done;
     saveState(st);
     btn.classList.toggle("done", done);
     btn.setAttribute("aria-pressed", String(done));
@@ -2242,8 +2327,8 @@ function renderHabits() {
       card.querySelector(".weekly-score").classList.toggle("complete", total >= target);
       card.querySelector(".weekly-foot span").textContent = weeklyRemaining(total, target);
     } else {
-      btn.querySelector(".habit-meta").textContent = habitMeta(done, L.habitStreak(st.days, id, date));
-      const completed = daily.filter(h => d.habits[h.id]).length;
+      btn.querySelector(".habit-meta").textContent = habitMeta(done, displayedHabitStreak(st, id, date, todayISO()));
+      const completed = daily.filter(h => L.habitDone(d, h.id)).length;
       screens.today.querySelector("[data-daily-count]").textContent = completed;
       screens.today.querySelector(".rhythm-hero").style.setProperty("--day-progress", (100 * completed / daily.length) + "%");
       if (date === todayISO() && done && completed === daily.length && !matchMedia("(prefers-reduced-motion: reduce)").matches) celebrate();
@@ -2692,7 +2777,7 @@ function nutritionPoints(days, dates) {
   return dates.map((date) => ({
     date,
     label: chartPointLabel(date, dates),
-    ...L.dayNutritionTotals(days[date]),
+    ...L.dayNutritionTotals(withDiaryMeals(days[date], diaryDays.get(date)?.meals)),
   }));
 }
 
@@ -2710,10 +2795,10 @@ function habitHeatmapHtml(state, dates) {
   if (!state.habits.length) return "";
   const rows = state.habits
     .map((h) => {
-      const doneCount = dates.filter((iso) => state.days[iso] && state.days[iso].habits && state.days[iso].habits[h.id]).length;
+      const doneCount = dates.filter(iso => L.habitDone(state.days[iso], h.id)).length;
       const cells = dates
         .map((iso) => {
-          const done = state.days[iso] && state.days[iso].habits && state.days[iso].habits[h.id];
+          const done = L.habitDone(state.days[iso], h.id);
           return `<span class="heat-cell ${done ? "on" : ""}" title="${esc(h.name)} · ${shortDate(iso)}"></span>`;
         })
         .join("");
@@ -3043,7 +3128,7 @@ function renderHabitCalendar() {
     .map((h) => {
       const cells = days
         .map((iso) => {
-          const done = s.days[iso] && s.days[iso].habits && s.days[iso].habits[h.id];
+          const done = L.habitDone(s.days[iso], h.id);
           return `<span class="cal-cell ${done ? "on" : ""}"></span>`;
         })
         .join("");
@@ -3088,6 +3173,18 @@ function renderSettings() {
       <button class="btn ghost" id="add-ex-preset">Добавить упражнение</button></div>
     <div class="card"><div class="eyebrow">Привычки</div><div id="habit-list"></div>
       <button class="btn ghost" id="add-habit">Добавить привычку</button></div>
+    <div class="card"><div class="eyebrow">Подключения</div>
+      <label class="onboard-field">Профиль Duolingo<input id="duolingo-user" value="${esc(s.settings.integrations?.duolingo || "")}" autocomplete="off" autocapitalize="none" placeholder="Имя пользователя"></label>
+      <div class="settings-subhead">Серия Chess.com</div>
+      <label class="onboard-field">Дней в серии<input id="chess-count" type="number" min="0" max="100000" inputmode="numeric" value="${s.chessSeries?.count ?? ""}"></label>
+      <label class="onboard-field">Последний выполненный день<input id="chess-date" type="date" max="${todayISO()}" value="${esc(s.chessSeries?.done ? s.chessSeries.date : "")}"></label>
+      <div class="settings-actions"><button class="btn" id="save-integrations">Сохранить</button></div>
+      <div class="settings-subhead">Chess.com и FitMind через «Команды»</div>
+      <div class="settings-actions"><button class="btn ghost" id="phone-key">Получить ключ для iPhone</button></div>
+      <div id="phone-pairing"></div>
+      <div class="settings-subhead">Дневник FatSecret</div>
+      <div id="fatsecret-settings"></div>
+    </div>
     <div class="card"><div class="eyebrow">Замеры веса</div><div id="weigh-list"></div>
       <button class="btn ghost" id="add-weigh">Добавить замер</button></div>
     <div class="card"><div class="eyebrow">Резервная копия</div><p class="settings-help">Сохрани историю в файл или восстанови её из бэкапа.</p><div class="settings-actions"><button class="btn ghost" id="export">Экспорт</button><button class="btn ghost" id="import">Импорт</button></div><input type="file" id="import-file" accept="application/json,.json" hidden></div>
@@ -3114,6 +3211,101 @@ function renderSettings() {
   });
   document.getElementById("settings-profile").onclick = () => { show("today"); renderProfileEditor(); window.scrollTo(0, 0); };
   wireSettings();
+  wireIntegrationSettings();
+}
+
+function wireIntegrationSettings() {
+  const config = syncCfg;
+  const configured = Sync.isConfigured(config);
+  const panel = document.getElementById("fatsecret-settings");
+  const setDiaryControls = () => {
+    if (!configured) {
+      panel.textContent = "Сначала подключи синхронизацию.";
+      return;
+    }
+    if (diaryStatus?.available === false) {
+      panel.textContent = "На сервере требуется настройка дневника FatSecret.";
+      return;
+    }
+    panel.innerHTML = diaryStatus?.connected
+      ? '<button class="btn ghost" id="fatsecret-disconnect">Отключить FatSecret</button>'
+      : diaryAuthUrl
+        ? `<a href="${esc(diaryAuthUrl)}" target="_blank" rel="noopener noreferrer">Открыть FatSecret и получить код</a>
+          <label class="onboard-field">Код FatSecret<input id="fatsecret-code" autocomplete="off"></label>
+          <button class="btn" id="fatsecret-finish">Подключить</button>`
+        : '<button class="btn ghost" id="fatsecret-start">Подключить FatSecret</button>';
+  };
+  setDiaryControls();
+  if (configured && !diaryStatus?.available) {
+    fetchIntegration(config, "fatsecret").then(status => {
+      if (syncCfg !== config || !panel.isConnected) return;
+      diaryStatus = status;
+      setDiaryControls();
+    }).catch(() => {});
+  }
+  panel.onclick = async ({ target }) => {
+    const action = { "fatsecret-start": "start", "fatsecret-finish": "finish", "fatsecret-disconnect": "disconnect" }[target.id];
+    if (!action) return;
+    const verifier = panel.querySelector("#fatsecret-code")?.value.trim();
+    if (action === "finish" && !verifier) return notify("Введи код FatSecret", "warn");
+    target.disabled = true;
+    try {
+      const result = await fetchIntegration(config, "fatsecret", { action, verifier });
+      if (syncCfg !== config) return;
+      diaryAuthUrl = result.authorizeUrl || "";
+      if (typeof result.connected === "boolean") {
+        diaryDays.clear();
+        diaryStatus = { available: true, connected: result.connected };
+        if (result.connected) refreshDiary();
+      }
+      if (panel.isConnected) setDiaryControls();
+    } catch (error) {
+      notify(error.status === 503 ? "На сервере требуется настройка дневника FatSecret" :
+        error.status === 409 ? "Запрос устарел. Начни подключение заново" : "FatSecret не принял запрос", "error");
+      if (error.status === 409) { diaryAuthUrl = ""; setDiaryControls(); }
+    } finally { target.disabled = false; }
+  };
+  document.getElementById("save-integrations").onclick = async () => {
+    const username = document.getElementById("duolingo-user").value.trim().replace(/^@/, "").toLowerCase();
+    const countField = document.getElementById("chess-count");
+    const dateField = document.getElementById("chess-date");
+    const count = countField.valueAsNumber;
+    const date = dateField.value;
+    if (username && !/^[a-z0-9_-][a-z0-9_.-]{0,39}$/.test(username)) return notify("Проверь имя Duolingo", "warn");
+    const state = store.get();
+    if (countField.value !== "" && date) {
+      if (!Number.isSafeInteger(count) || count < 0 || count > 100_000 || date > todayISO()) {
+        return notify("Проверь число и дату серии Chess.com", "warn");
+      }
+      if (state.chessSeries?.count !== count || state.chessSeries?.date !== date) {
+        state.chessSeries = { count, date, done: count > 0 };
+        if (count) markImportedDates(state, "chess", "Chess.com", [date], todayISO());
+      }
+    } else if ((countField.value !== "" && !state.chessSeries) || date) {
+      return notify("Укажи число дней и дату Chess.com", "warn");
+    }
+    (state.settings.integrations ||= {}).duolingo = username;
+    saveState(state);
+    if (activityRefresh) await activityRefresh;
+    await refreshActivity(true);
+    notify(!configured && username ? "Профиль сохранён. Подключи синхронизацию" :
+      lastIntegrationError ? "Сохранено. Часть подключений пока недоступна" : "Подключения сохранены");
+  };
+  const phoneKey = document.getElementById("phone-key");
+  phoneKey.onclick = async () => {
+    if (!configured) return notify("Сначала подключи синхронизацию", "warn");
+    if (!/^https:\/\//.test(config.apiUrl)) return notify("Для «Команд» нужен адрес API с HTTPS", "warn");
+    phoneKey.disabled = true;
+    try {
+      const { key } = await fetchIntegration(config, "phone-key", {});
+      if (!phoneKey.isConnected || syncCfg !== config) return;
+      const box = document.getElementById("phone-pairing");
+      box.innerHTML = `<label class="onboard-field">Заголовок Authorization<input readonly value="Bearer ${esc(key)}"></label>
+        <label class="onboard-field">Адрес для FitMind<input readonly value="${esc(apiBase())}/integrations/fitmind"></label>
+        <label class="onboard-field">Адрес для Chess.com<input readonly value="${esc(apiBase())}/integrations/chess"></label>`;
+    } catch { notify("Не удалось получить ключ", "error"); }
+    finally { phoneKey.disabled = false; }
+  };
 }
 
 function wireSettings() {
@@ -3184,9 +3376,15 @@ function wireSettings() {
     const apiUrl = document.getElementById("sync-url").value.trim().replace(/\/$/, "");
     const token = document.getElementById("sync-token").value.trim();
     if (!/^https?:\/\//.test(apiUrl) || !token) { notify("Укажи полный адрес API и ключ доступа", "warn"); return; }
+    if (syncCfg.apiUrl !== apiUrl || syncCfg.token !== token) {
+      diaryDays.clear();
+      diaryStatus = null;
+      diaryAuthUrl = "";
+    }
     syncCfg = { apiUrl, token };
     Sync.saveSyncConfig(window.localStorage, syncCfg);
     await pullOnStart();
+    await refreshActivity(true);
     show("settings");
     notify(syncStatus === "ok" ? "Синхронизация подключена" : "Не удалось подключиться. Проверь адрес и ключ", syncStatus === "ok" ? "ok" : "error");
   });
@@ -3194,6 +3392,7 @@ function wireSettings() {
   if (syncNow) syncNow.addEventListener("click", async () => {
     if (!Sync.isConfigured(syncCfg)) { notify("Сначала подключи синхронизацию", "warn"); return; }
     await pushNow();
+    await refreshActivity(true);
     notify(syncStatus === "ok" ? "Данные синхронизированы" : "Нет связи с сервером", syncStatus === "ok" ? "ok" : "error");
     renderSettings();
   });
@@ -3336,7 +3535,16 @@ if (window.matchMedia("(display-mode: standalone)").matches || navigator.standal
 let renderedChallengePhoto = challengePhotoIndex();
 show("today");
 flushAllSharedChallenges();
-pullOnStart();
+pullOnStart().then(() => refreshActivity());
+
+function refreshVisibleIntegrations() {
+  if (document.visibilityState !== "visible") return;
+  refreshActivity();
+  if (currentTab === "today") refreshDiary();
+}
+document.addEventListener("visibilitychange", refreshVisibleIntegrations);
+window.addEventListener("online", refreshVisibleIntegrations);
+setInterval(refreshVisibleIntegrations, 60_000);
 
 setInterval(() => {
   const nextPhoto = challengePhotoIndex();

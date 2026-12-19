@@ -120,11 +120,20 @@ export function lastWeighInValue(weighIns, todayISO) {
 
 // --- Привычки ---
 
+export function habitDone(day, id) {
+  return day?.habits?.[id] ?? !!day?.automaticHabits?.[id];
+}
+
+export function completedHabitIds(day) {
+  return [...new Set([...Object.keys(day?.habits || {}), ...Object.keys(day?.automaticHabits || {})])]
+    .filter(id => habitDone(day, id));
+}
+
 // Текущая серия. Не обнуляется, если сегодня ещё не отмечено: серия «жива»,
 // пока не пропущен прошедший день. Считаем от сегодня (если отмечено) либо
 // от вчера (если сегодня ещё пусто), затем назад по последовательным дням.
 export function habitStreak(days, habitId, refISO) {
-  const done = (iso) => !!(days[iso] && days[iso].habits && days[iso].habits[habitId]);
+  const done = (iso) => habitDone(days[iso], habitId);
   let start;
   if (done(refISO)) start = refISO;
   else {
@@ -149,7 +158,7 @@ export function weekDates(refISO) {
 }
 
 export function weeklyHabitCount(days, habitId, refISO, limitISO = toISO(new Date())) {
-  return weekDates(refISO).filter((iso) => iso <= limitISO && !!days[iso]?.habits?.[habitId]).length;
+  return weekDates(refISO).filter((iso) => iso <= limitISO && habitDone(days[iso], habitId)).length;
 }
 
 export function routineHabits() {

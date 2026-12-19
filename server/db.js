@@ -128,6 +128,20 @@ export function openDb(path) {
       write(row);
       return updatedAt;
     },
+    getIntegrations(account) {
+      return normalize(read()).integrations?.[account] || {};
+    },
+    findPhoneAccount(key) {
+      if (!/^phone_[a-f0-9]{64}$/.test(key || "")) return null;
+      const entries = Object.entries(normalize(read()).integrations || {});
+      return entries.find(([, data]) => data.phoneKey === key)?.[0] || null;
+    },
+    updateIntegrations(account, changes) {
+      const row = normalize(read());
+      row.integrations ||= {};
+      row.integrations[account] = { ...row.integrations[account], ...changes };
+      write(row);
+    },
     createRoom(roomInput, creatorName, now = Date.now()) {
       const row = normalize(read());
       cleanupRooms(row, now);
