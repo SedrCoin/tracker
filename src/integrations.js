@@ -1,4 +1,4 @@
-import { addDays, daysBetween, habitDone, habitStreak, routineHabits } from "./logic.js";
+import { addDays, daysBetween, habitDone, habitStreak, routineHabits } from "./logic.js?v=20261220-02";
 
 export function integrationHabit(state, id) {
   const name = routineHabits().find(habit => habit.id === id)?.name;

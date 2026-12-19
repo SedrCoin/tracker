@@ -1,17 +1,17 @@
 import { injectLiquidGlassFilter } from "./vendor/liquid-glass/core.js";
 import { createStore } from "./storage.js";
-import * as L from "./logic.js";
+import * as L from "./logic.js?v=20261220-02";
 import * as Charts from "./charts.js?v=20261127-05";
 import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
-import { createProgressMap } from "./progress-map.js?v=20261006-02";
+import { createProgressMap } from "./progress-map.js?v=20261220-02";
 
 import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-05";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
 import { glassTabs } from "./glass-tabs.js";
 import {
   applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
-} from "./integrations.js";
+} from "./integrations.js?v=20261220-02";
 
 const selectTabLens = glassTabs(document.getElementById("tabbar"));
 let preferredBodySide = null;
@@ -37,7 +37,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261220-01";
+const APP_VERSION = "20261220-02";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -3556,9 +3556,3 @@ setInterval(() => {
     hero.classList.add("challenge-photo-" + nextPhoto);
   }
 }, 60 * 1000);
-
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () =>
-    navigator.serviceWorker.register("sw.js").catch(() => {})
-  );
-}

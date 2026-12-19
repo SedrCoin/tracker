@@ -55,6 +55,11 @@
       <span>Настройки</span>
     </button>
   </nav>
-  <script type="module" src="src/app.js?v=20261220-01"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    }
+  </script>
+  <script type="module" src="src/app.js?v=20261220-02"></script>
 </body>
 </html>

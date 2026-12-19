@@ -1,15 +1,16 @@
-const CACHE = "tracker-v38";
+const CACHE = "tracker-v39";
 const ASSETS = [
   ".",
   "index.html",
   "challenge.html?v=20261006-02",
   "challenge.html",
   "styles.css?v=20261127-05",
-  "src/app.js?v=20261220-01",
-  "src/integrations.js",
+  "src/app.js?v=20261220-02",
+  "src/integrations.js?v=20261220-02",
   "src/challenge-lite.js?v=20261006-02",
   "src/challenge-catalog.js",
   "src/logic.js",
+  "src/logic.js?v=20261220-02",
   "src/exercise-catalog.js?v=20261127-05",
   "src/cardio.js",
   "src/glass-tabs.js",
@@ -19,7 +20,7 @@ const ASSETS = [
   "assets/anatomy/body.svg",
   "src/storage.js",
   "src/charts.js?v=20261127-05",
-  "src/progress-map.js?v=20261006-02",
+  "src/progress-map.js?v=20261220-02",
   "assets/progress/summit.png",
   "src/progress-art.js",
   "src/map-phrases.js?v=20261006-02",

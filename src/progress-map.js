@@ -1,4 +1,4 @@
-import { addDays, completedHabitIds } from "./logic.js";
+import { addDays, completedHabitIds } from "./logic.js?v=20261220-02";
 import { SUMMIT_COLORS } from "./progress-art.js";
 import { MAX_PHRASE_LENGTH, PHRASE_BACKGROUND, DEFAULT_PHRASES, validateMapPhrase, phraseArtwork } from "./map-phrases.js?v=20261006-02";
 
