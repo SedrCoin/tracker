@@ -1,10 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { exerciseLog, quickExercises, trainingHints, nextSetWeight, promptEntries, recordedSession } from "../src/exercise-log.js";
+import { exerciseLog, hasTraining, quickExercises, trainingHints, nextSetWeight, promptEntries, recordedSession } from "../src/exercise-log.js";
 
 const pull = { id: "turnik", type: "reps", name: "Подтягивания" };
 const block = { name: "Старое название", exerciseId: pull.id, type: "reps", sets: [8, 0, 10], setWeights: [4, 99, 16] };
 const day = (...workouts) => ({ workouts });
+
+test("calendar marks only recorded training, including legacy cardio", () => {
+  assert.equal(hasTraining(), false);
+  assert.equal(hasTraining({ note: "Заметка" }), false);
+  assert.equal(hasTraining(day({ sets: [0], weight: 20 }, { type: "cardio", cardio: { note: " " } })), false);
+  assert.equal(hasTraining(day({ sets: [0, 3] })), true);
+  assert.equal(hasTraining(day(block)), true);
+  assert.equal(hasTraining(day({ type: "cardio", value: "30 мин" })), true);
+  assert.equal(hasTraining(day({ type: "cardio", cardio: { distance: 4.5 } })), true);
+});
 
 test("renamed, legacy and repeated entries form one history without changing the saved catalog", () => {
   const state = { exercises: [pull], days: {

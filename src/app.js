@@ -6,12 +6,13 @@ import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
 import { createProgressMap } from "./progress-map.js?v=20261220-02";
 
-import { exerciseLibrary, dayFigure, dayMuscles, muscleProfile } from "./exercise-catalog.js?v=20261226-01";
-import { exerciseKey, exerciseLog, quickExercises, trainingHints, nextSetWeight, setWeightAt, promptEntries } from "./exercise-log.js?v=20261226-01";
-import { catalogRow, mountCatalog, mountMuscles, sessionLabel, setLabel } from "./exercise-picker.js?v=20261226-01";
-import { mountExerciseHistory } from "./exercise-history-view.js?v=20261226-01";
+import { exerciseCategory, exerciseLibrary, dayFigure, dayMuscles, muscleProfile } from "./exercise-catalog.js?v=20261227-01";
+import { hasTraining, exerciseKey, exerciseLog, quickExercises, trainingHints, nextSetWeight, setWeightAt, promptEntries } from "./exercise-log.js?v=20261227-01";
+import { catalogRow, mountCatalog, mountMuscles, sessionLabel, setLabel } from "./exercise-picker.js?v=20261227-01";
+import { mountExerciseHistory } from "./exercise-history-view.js?v=20261227-01";
 import { workoutPrompt, exercisePrompt } from "./workout-prompt.js?v=20261226-01";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
+import { installDayPager } from "./day-pager.js?v=20261227-01";
 import { glassTabs } from "./glass-tabs.js";
 import {
   applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
@@ -41,7 +42,8 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261226-01";
+const APP_VERSION = "20261227-01";
+const showNutrition = false;
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -113,7 +115,8 @@ async function refreshActivity(force = false) {
     if (duoChanged || chessChanged || fitmindChanged) {
       saveState(state);
       if (currentTab === "today" && document.getElementById("today-habits")) {
-        renderHabits();
+        document.getElementById("today-habits").innerHTML = habitsHtml(state, currentDay);
+        wireHabits(state);
         refreshOpenCalendar(state);
       }
       if (currentTab === "stats") renderStats();
@@ -123,7 +126,7 @@ async function refreshActivity(force = false) {
 }
 
 function refreshDiary(date = currentDay, force = false) {
-  if (!Sync.isConfigured(syncCfg) || date > todayISO() || diaryStatus?.connected === false) return;
+  if (!showNutrition || !Sync.isConfigured(syncCfg) || date > todayISO() || diaryStatus?.connected === false) return;
   const previous = diaryDays.get(date);
   if (previous?.pending || (!force && previous?.until > Date.now())) return previous.pending;
   const config = syncCfg;
@@ -266,6 +269,7 @@ const screens = {
 
 // ---------- Иконки (inline SVG, без эмодзи) ----------
 const ICON = {
+  arm: `<svg class="training-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 3.2 4.7 5C3 9.3 2 14 2.4 17.6c.1 1 1 1.8 2 2.1 5.3 1.7 11 1.7 15.9-1.6 1.8-1.3 2-4.1.6-5.8a5.4 5.4 0 0 0-8.8.8 5.3 5.3 0 0 0-4.4.5L7 9.2l2.4.1 2.2-2.1-1.4-3.1a1.9 1.9 0 0 0-2.7-.9Z"/><path d="M10.4 15.3c.4-.9 1-1.6 1.7-2.2M7.7 13.6l-.8.8"/></svg>`,
   chevL: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>`,
   chevR: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>`,
   check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>`,
@@ -290,9 +294,9 @@ function dayMonth(iso) {
   const d = L.parseISO(iso);
   return d.getDate() + " " + MONTHS[d.getMonth()];
 }
-function shortDate(iso) {
+function shortDate(iso, withYear = true) {
   const d = L.parseISO(iso);
-  return d.getDate() + " " + MONTHS_SHORT[d.getMonth()] + " " + d.getFullYear();
+  return d.getDate() + " " + MONTHS_SHORT[d.getMonth()] + (withYear ? " " + d.getFullYear() : "");
 }
 function weekday(iso) {
   const w = WEEKDAYS[L.parseISO(iso).getDay()];
@@ -561,31 +565,33 @@ document
   }));
 
 // ---------- Экран «Сегодня» ----------
-function renderToday() {
-  const initialState = store.get();
-  if (!profileComplete(initialState)) {
-    renderOnboarding(initialState);
-    return;
-  }
-  if (todayRoute === "nutrition") {
-    renderNutritionDetailScreen();
-    return;
-  }
-
-  // возврат на главный экран закрывает временные панели
-  addingMeal = null;
-  selectedFood = null;
-  manualOpen = false;
-  const s = store.get();
+function dayParts(s, date) {
   const today = todayISO();
-  const profile = s.settings.profile || {};
-
   let big, sub;
-  if (currentDay === today) { big = "Сегодня"; sub = weekday(currentDay) + ", " + dayMonth(currentDay); }
-  else if (currentDay === L.addDays(today, -1)) { big = "Вчера"; sub = weekday(currentDay) + ", " + dayMonth(currentDay); }
-  else if (currentDay === L.addDays(today, 1)) { big = "Завтра"; sub = weekday(currentDay) + ", " + dayMonth(currentDay); }
-  else { big = dayMonth(currentDay); sub = weekday(currentDay); }
+  if (date === today) { big = "Сегодня"; sub = weekday(date) + ", " + dayMonth(date); }
+  else if (date === L.addDays(today, -1)) { big = "Вчера"; sub = weekday(date) + ", " + dayMonth(date); }
+  else if (date === L.addDays(today, 1)) { big = "Завтра"; sub = weekday(date) + ", " + dayMonth(date); }
+  else { big = dayMonth(date); sub = weekday(date); }
 
+  const dates = L.weekDates(date);
+  const selected = dates.indexOf(date);
+  const week = `<div class="date-strip" aria-label="Дни недели">
+    <i class="date-indicator" aria-hidden="true" style="--column:${selected}"></i>
+    ${dates.map((iso, index) => {
+      const trained = hasTraining(s.days[iso]);
+      return `<button type="button" data-weekday="${iso}" aria-label="${weekday(iso)}, ${dayMonth(iso)}${trained ? ", была тренировка" : ""}" aria-pressed="${iso === date}">
+        <span>${["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][index]}</span><b>${L.parseISO(iso).getDate()}</b>
+        ${trained ? ICON.arm : ""}
+      </button>`;
+    }).join("")}</div>`;
+  return {
+    title: `<div><div class="big">${big}</div><div class="sub">${sub}</div></div>`,
+    date: `<span>${dayMonth(date)}</span>`,
+    week, journal: journalHtml(s, date, today),
+  };
+}
+
+function journalHtml(s, date, today) {
   const mainChallenge = primaryChallenge(s, today);
   const otherChallenges = activeChallenges(s, today).filter((ch) => ch.id !== (mainChallenge && mainChallenge.id));
   const challengePhoto = challengePhotoIndex();
@@ -606,36 +612,18 @@ function renderToday() {
   const w = s.settings.weighIn;
   const isWeigh = L.isWeighInDay(w, today);
   const nextW = L.nextWeighInDate(w, today);
-  const lastW = L.lastWeighInValue(s.weighIns, currentDay);
+  const lastW = L.lastWeighInValue(s.weighIns, date);
 
-  screens.today.innerHTML = `
-    <div class="account-header"><button class="account-hero" id="open-profile" aria-label="Открыть профиль">
-      <div class="avatar">${profileAvatar(profile)}</div>
-      <div class="account-title">
-        <div class="big">${big}</div>
-        <div class="sub">${sub}</div>
-      </div>
-    </button><button class="bell-btn" id="account-sync" aria-label="Синхронизировать">${ICON.bell}</button></div>
-    <div class="day-nav">
-      <button class="navbtn" id="day-prev" aria-label="Назад">${ICON.chevL}</button>
-      <button class="calendar-open-btn" id="open-calendar" aria-label="Открыть календарь">${dayMonth(currentDay)}</button>
-      <button class="navbtn" id="day-next" aria-label="Вперёд">${ICON.chevR}</button>
-    </div>
-    <div class="date-strip" aria-label="Дни недели">${L.weekDates(currentDay).map((iso, index) =>
-      `<button type="button" data-weekday="${iso}" aria-label="${weekday(iso)}, ${dayMonth(iso)}" aria-pressed="${iso === currentDay}">
-        <span>${["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][index]}</span><b>${L.parseISO(iso).getDate()}</b>
-      </button>`).join("")}</div>
-    <div id="day-calendar-layer">${calendarOpen ? calendarHtml(s, currentDay) : ""}</div>
-
+  return `<div class="journal-page">
     ${counterCards ? `<div class="counters personal-counters">${counterCards}</div>` : ""}
-    <div id="today-habits"></div>
+    <div id="today-habits">${habitsHtml(s, date)}</div>
     <div class="support-heading">Дневник</div>
     <div class="counters">
       ${mainChallenge ? `<div class="counter hero challenge-photo-${challengePhoto}" data-open-challenge="${esc(mainChallenge.id)}" style="--challenge-progress: ${challengePercent(mainChallenge, today)}deg; ${customChallengeBg}">
         <div class="c-label">${esc(mainChallenge.name)}</div>
         <div class="c-row"><div class="c-big">${challengeDayProgress(mainChallenge, today)}</div><div class="c-pill">из ${mainChallenge.durationDays}</div></div>
         <div class="c-sub">${L.challengeCompletedCount(mainChallenge)} выполнено · стрик ${L.challengeStreak(mainChallenge, today)}</div>
-        ${currentDay === today && challengeCanCheck(mainChallenge, today) ? `<button class="hero-check ${mainChallenge.checks && mainChallenge.checks[today] ? "done" : ""}" data-challenge-check="${esc(mainChallenge.id)}">${mainChallenge.checks && mainChallenge.checks[today] ? "Готово" : "Выполнено"}</button>` : ""}
+        ${date === today && challengeCanCheck(mainChallenge, today) ? `<button class="hero-check ${mainChallenge.checks && mainChallenge.checks[today] ? "done" : ""}" data-challenge-check="${esc(mainChallenge.id)}">${mainChallenge.checks && mainChallenge.checks[today] ? "Готово" : "Выполнено"}</button>` : ""}
       </div>` : ""}
     </div>
     ${otherChallenges.length ? `<div class="today-challenge-list">${otherChallenges.map((ch) => challengeCardHtml(ch, { compact: true })).join("")}</div>` : ""}
@@ -654,10 +642,47 @@ function renderToday() {
         <button class="btn blue" id="weigh-save">Записать</button></div>
     </div>
 
-    <div id="today-workouts"></div>
-    <div id="today-measurements"></div>
-    <div id="today-nutrition"></div>
-    <div id="today-note"></div>
+    <div id="today-workouts">${workoutsHtml(s, date)}</div>
+    <div id="today-measurements">${measurementsHtml(s, date)}</div>
+    ${showNutrition ? '<div id="today-nutrition"></div>' : ""}
+    <div id="today-note">${noteHtml(s, date)}</div>
+    </div>`;
+}
+
+function renderToday() {
+  const s = store.get();
+  if (!profileComplete(s)) {
+    renderOnboarding(s);
+    return;
+  }
+  if (showNutrition && todayRoute === "nutrition") {
+    renderNutritionDetailScreen();
+    return;
+  }
+
+  // возврат на главный экран закрывает временные панели
+  addingMeal = null;
+  selectedFood = null;
+  manualOpen = false;
+  const { title, date, week, journal } = dayParts(s, currentDay);
+  screens.today.innerHTML = `
+    <div class="day-switch" data-day-swipe>
+      <div class="account-header">
+        <button class="account-hero" id="open-profile" aria-label="Открыть профиль">
+          <div class="avatar">${profileAvatar(s.settings.profile)}</div>
+          <div class="account-title" data-day-track="title">${title}</div>
+        </button>
+        <button class="bell-btn" id="account-sync" aria-label="Синхронизировать">${ICON.bell}</button>
+      </div>
+      <div class="day-nav">
+        <button class="navbtn" id="day-prev" aria-label="Назад">${ICON.chevL}</button>
+        <button class="calendar-open-btn" id="open-calendar" aria-label="Открыть календарь"><span data-day-track="date">${date}</span></button>
+        <button class="navbtn" id="day-next" aria-label="Вперёд">${ICON.chevR}</button>
+      </div>
+      <div data-day-track="week">${week}</div>
+    </div>
+    <div id="day-calendar-layer">${calendarOpen ? calendarHtml(s, currentDay) : ""}</div>
+    <div data-day-track="journal">${journal}</div>
   `;
 
   screens.today.querySelectorAll("[data-weekday]").forEach(button => {
@@ -718,7 +743,7 @@ function renderToday() {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const st = store.get();
-      if (toggleChallengeCheck(st, btn.dataset.challengeCheck, today)) {
+      if (toggleChallengeCheck(st, btn.dataset.challengeCheck, currentDay)) {
         saveState(st);
         flushSharedChallenge(btn.dataset.challengeCheck).then((ok) => ok && renderToday());
         renderToday();
@@ -726,12 +751,11 @@ function renderToday() {
     })
   );
   wireDayCalendar();
-  renderWorkouts();
-  renderMeasurements();
-  renderNutrition();
-  refreshDiary();
-  renderHabits();
-  renderNote();
+  wireJournal();
+  wireMeasurements();
+  if (showNutrition) { renderNutrition(); refreshDiary(); }
+  wireHabits(s);
+  wireNote();
 }
 
 function renderDetailShell({ title, sub, accent, bodyId, screen = screens.today, onBack }) {
@@ -978,10 +1002,10 @@ function measurementForDate(state, iso) {
 
 function dayHasActivity(state, iso) {
   const d = state.days[iso];
-  const hasWorkout = !!(d && (d.workouts || []).length);
+  const hasWorkout = hasTraining(d);
   const hasHabit = L.completedHabitIds(d).length > 0;
   const hasNote = !!(d && (d.note || "").trim());
-  const hasNutrition = L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal > 0;
+  const hasNutrition = showNutrition && L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal > 0;
   const hasWeight = (state.weighIns || []).some((w) => w.date === iso);
   const hasMeasurement = ensureMeasurements(state).some((m) => m.date === iso);
   const hasChallenge = ensureChallenges(state).some((ch) => ch.checks && ch.checks[iso] === true);
@@ -991,9 +1015,9 @@ function dayHasActivity(state, iso) {
 function dayActivityLevel(state, iso) {
   const d = state.days[iso] || {};
   let level = 0;
-  if ((d.workouts || []).length) level += 1;
+  if (hasTraining(d)) level += 1;
   if (L.completedHabitIds(d).length) level += 1;
-  if (L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal) level += 1;
+  if (showNutrition && L.dayNutritionTotals(withDiaryMeals(d, diaryDays.get(iso)?.meals)).kcal) level += 1;
   if ((state.weighIns || []).some((w) => w.date === iso)) level += 1;
   if (ensureMeasurements(state).some((m) => m.date === iso)) level += 1;
   if (ensureChallenges(state).some((ch) => ch.checks && ch.checks[iso] === true)) level += 1;
@@ -1013,15 +1037,16 @@ function calendarHtml(state, selectedISO) {
     const iso = L.toISO(d);
     const inMonth = d.getMonth() === selected.getMonth();
     const level = dayActivityLevel(state, iso);
-    cells.push(`<button class="day-cell ${inMonth ? "" : "muted"} ${iso === selectedISO ? "selected" : ""} ${level ? `active level-${level}` : ""}" data-cal-day="${iso}">
-      <span>${d.getDate()}</span>
+    const trained = hasTraining(state.days[iso]);
+    cells.push(`<button aria-label="${shortDate(iso)}${trained ? ", была тренировка" : ""}" class="day-cell ${inMonth ? "" : "muted"} ${iso === selectedISO ? "selected" : ""} ${level ? `active level-${level}` : ""}" data-cal-day="${iso}">
+      <span>${d.getDate()}</span>${trained ? ICON.arm : ""}
     </button>`);
   }
   return `<div class="calendar-overlay">
   <div class="calendar-card card">
     <div class="calendar-head">
       <button class="navbtn small" id="cal-prev" aria-label="Предыдущий месяц">${ICON.chevL}</button>
-      <div class="calendar-title">${MONTHS[selected.getMonth()]} ${selected.getFullYear()}</div>
+      <div class="calendar-title">${selected.toLocaleDateString("ru-RU", { month: "long" })} ${selected.getFullYear()}</div>
       <button class="navbtn small" id="cal-next" aria-label="Следующий месяц">${ICON.chevR}</button>
       <button class="calendar-close" id="cal-close" aria-label="Закрыть">${ICON.x}</button>
     </div>
@@ -1475,9 +1500,8 @@ function hasWorkoutWeights(workout) {
 }
 
 
-function renderWorkouts() {
-  const s = store.get();
-  const day = getDay(s, currentDay);
+function workoutsHtml(s, date) {
+  const day = s.days[date] || {};
   const workouts = day.workouts || [];
   const workoutRows = workouts
     .map((wk) => {
@@ -1495,7 +1519,7 @@ function renderWorkouts() {
     .join("");
   const workoutTotal = workouts.reduce((a, wk) => a + (wk.type === "reps" ? sumSets(wk.sets) : 0), 0);
 
-  document.getElementById("today-workouts").innerHTML = `
+  return `
     <button class="card module-card workout-card route-card" data-open-workouts>
       <div class="module-head">
         <div>
@@ -1512,18 +1536,20 @@ function renderWorkouts() {
       </div>
     </button>`;
 
-  document.querySelector("[data-open-workouts]").addEventListener("click", () => {
+}
+
+function wireJournal() {
+  screens.today.querySelector("[data-open-workouts]").addEventListener("click", () => {
     show("workouts");
     window.scrollTo(0, 0);
   });
 }
 
-function renderMeasurements() {
-  const s = store.get();
-  const current = measurementForDate(s, currentDay);
+function measurementsHtml(s, date) {
+  const current = measurementForDate(s, date);
   const values = MEASUREMENT_FIELDS.map((f) => ({
     ...f,
-    value: current && current[f.key] != null ? current[f.key] : L.lastMeasurementValue(ensureMeasurements(s), f.key, currentDay),
+    value: current && current[f.key] != null ? current[f.key] : L.lastMeasurementValue(ensureMeasurements(s), f.key, date),
     todayValue: current && current[f.key] != null ? current[f.key] : "",
   }));
   const rows = values
@@ -1536,12 +1562,15 @@ function renderMeasurements() {
     )
     .join("");
 
-  document.getElementById("today-measurements").innerHTML = `
+  return `
     <div class="card measurements-card">
-      <div class="section-head"><div class="title">Замеры</div><div class="measure-date">${dayMonth(currentDay)}</div></div>
+      <div class="section-head"><div class="title">Замеры</div><div class="measure-date">${dayMonth(date)}</div></div>
       <div class="measure-grid">${rows}</div>
     </div>`;
 
+}
+
+function wireMeasurements() {
   document.querySelectorAll("[data-measure]").forEach((inp) =>
     inp.addEventListener("change", () => {
       const st = store.get();
@@ -1597,7 +1626,7 @@ function cardSummary(workout) {
 function exerciseHeader(wk, i, collapsed) {
   return `<div class="ex-head">
     <button class="ex-collapse" data-toggle-wk="${i}" aria-expanded="${!collapsed}">
-      <span class="ex-group">${esc(muscleProfile(wk).group)}</span>
+      <span class="ex-group">${esc(exerciseCategory(wk))}</span>
       <span class="ex-name">${esc(wk.name)}</span>
       <span class="ex-summary">${esc(cardSummary(wk))}</span>
       <span class="ex-caret ${collapsed ? "" : "open"}">${ICON.chevR}</span>
@@ -1757,13 +1786,12 @@ function pickExercise({ exercise }) {
 }
 
 async function copyTrainingText(text, button) {
-  if (!text) return notify("Сначала запиши результат упражнения", "warn");
   try {
-    await navigator.clipboard.writeText(text);
+    if (text) await navigator.clipboard.writeText(text);
     if (!button.isConnected || button.disabled) return;
     const label = button.innerHTML;
     button.disabled = true;
-    button.innerHTML = ICON.check + "Скопировано";
+    button.innerHTML = text ? ICON.check + "Скопировано" : "Сначала запиши результат";
     setTimeout(() => { button.innerHTML = label; button.disabled = false; }, 1900);
   } catch {
     const dialog = document.createElement("dialog");
@@ -2076,7 +2104,7 @@ function bindWorkoutEditor(editor, log) {
       const s = store.get();
       const workout = getDay(s, currentDay).workouts[+b.dataset.addset];
       const sets = workout.sets;
-      sets.push(0);
+      sets.push(sets.at(-1) ?? 0);
       if (hasWorkoutWeights(workout)) {
         if (!Array.isArray(workout.setWeights)) workout.setWeights = [];
         const prev = setWeightAt(workout, sets.length - 2);
@@ -2252,17 +2280,16 @@ function weeklyRemaining(total, target) {
   return total >= target ? "Цель недели выполнена" : `Ещё ${target - total} ${pluralRu(target - total, "практика", "практики", "практик")}`;
 }
 
-function renderHabits() {
-  const s = store.get();
-  const day = getDay(s, currentDay);
+function habitsHtml(s, selected) {
+  const day = s.days[selected] || {};
   const daily = s.habits.filter((h) => h.frequency !== "weekly");
   const weekly = s.habits.filter((h) => h.frequency === "weekly");
   const count = daily.filter(h => L.habitDone(day, h.id)).length;
   const percent = daily.length ? Math.round(count / daily.length * 100) : 0;
-  const future = currentDay > todayISO();
+  const future = selected > todayISO();
   const row = (h, index) => {
     const done = L.habitDone(day, h.id);
-    const streak = displayedHabitStreak(s, h.id, currentDay, todayISO());
+    const streak = displayedHabitStreak(s, h.id, selected, todayISO());
     return `<button class="habit ${done ? "done" : ""}" data-habit="${esc(h.id)}" aria-pressed="${done}" ${future ? "disabled" : ""}>
       <span class="habit-symbol ${esc(h.category || "mind")}">${h.category === "body" ? "↗" : h.id === "chess" ? "♞" : h.id === "fr" ? "Aa" : h.id === "reading" ? "≡" : String(index + 1).padStart(2, "0")}</span>
       <span class="habit-copy"><span class="h-name">${esc(h.name)}</span><span class="habit-meta">${habitMeta(done, streak)}</span></span>
@@ -2273,7 +2300,7 @@ function renderHabits() {
     { title: "Тело", habits: daily.filter((h) => h.category === "body") },
     { title: "Ум и развитие", habits: daily.filter((h) => h.category !== "body") },
   ];
-  document.getElementById("today-habits").innerHTML = `
+  return `
     <section class="rhythm-hero" style="--day-progress:${percent}%">
       <div class="rhythm-main"><div><h2>Привычки</h2><p>${future ? "План на день" : "Выполнено за день"}</p></div><div class="rhythm-score"><strong><b data-daily-count>${count}</b><span>/${daily.length}</span></strong></div></div>
       <div class="rhythm-track"><i></i></div>
@@ -2281,16 +2308,21 @@ function renderHabits() {
     ${groups.filter((g) => g.habits.length).map((g) => `<section class="habit-group"><div class="section-head"><h2>${g.title}</h2><span>Ежедневно</span></div><div class="card routine-card">${g.habits.map(row).join("")}</div></section>`).join("")}
     ${weekly.map((h) => {
       const target = h.weeklyTarget || 3;
-      const total = L.weeklyHabitCount(s.days, h.id, currentDay);
-      const dates = L.weekDates(currentDay);
+      const total = L.weeklyHabitCount(s.days, h.id, selected);
+      const dates = L.weekDates(selected);
       return `<section class="card weekly-card"><div class="weekly-head"><div><div class="eyebrow">За неделю</div><h2>${esc(h.name)}</h2><p>Минимум ${target} ${pluralRu(target, "раз", "раза", "раз")} в неделю</p></div><div class="weekly-score ${total >= target ? "complete" : ""}"><b data-weekly-count>${total}</b><span> / ${target}</span></div></div>
         <div class="week-days">${dates.map((iso, i) => {
           const done = L.habitDone(s.days[iso], h.id);
-          return `<button data-week-habit="${esc(h.id)}" data-week-date="${iso}" class="week-day ${done ? "done" : ""} ${iso === currentDay ? "selected" : ""}" aria-label="${esc(h.name)}: ${shortDate(iso)}" aria-pressed="${done}" ${iso > todayISO() ? "disabled" : ""}><span>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</span><b>${done ? ICON.check : L.parseISO(iso).getDate()}</b></button>`;
+          return `<button data-week-habit="${esc(h.id)}" data-week-date="${iso}" class="week-day ${done ? "done" : ""} ${iso === selected ? "selected" : ""}" aria-label="${esc(h.name)}: ${shortDate(iso)}" aria-pressed="${done}" ${iso > todayISO() ? "disabled" : ""}><span>${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"][i]}</span><b>${done ? ICON.check : L.parseISO(iso).getDate()}</b></button>`;
         }).join("")}</div>
         <div class="weekly-foot">${dayMonth(dates[0])} — ${dayMonth(dates[6])}<span>${weeklyRemaining(total, target)}</span></div>
       </section>`;
     }).join("")}`;
+}
+
+function wireHabits(s) {
+  const daily = s.habits.filter(h => h.frequency !== "weekly");
+  const weekly = s.habits.filter(h => h.frequency === "weekly");
   const toggle = (btn, id, date) => {
     if (date > todayISO()) return;
     const st = store.get();
@@ -2317,18 +2349,20 @@ function renderHabits() {
     }
     refreshOpenCalendar(st);
   };
-  screens.today.querySelectorAll("[data-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.habit, currentDay));
-  screens.today.querySelectorAll("[data-week-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.weekHabit, btn.dataset.weekDate));
+  document.getElementById("today-habits").querySelectorAll("[data-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.habit, currentDay));
+  document.getElementById("today-habits").querySelectorAll("[data-week-habit]").forEach(btn => btn.onclick = () => toggle(btn, btn.dataset.weekHabit, btn.dataset.weekDate));
 }
 
-function renderNote() {
-  const s = store.get();
-  const day = getDay(s, currentDay);
-  document.getElementById("today-note").innerHTML = `
+function noteHtml(s, date) {
+  const day = s.days[date] || {};
+  return `
     <div class="card">
       <div class="section-head"><div class="title">Заметка</div></div>
       <textarea id="note-area" rows="3" placeholder="как прошёл день…">${esc(day.note || "")}</textarea>
     </div>`;
+}
+
+function wireNote() {
   document.getElementById("note-area").addEventListener("change", (e) => {
     const st = store.get();
     getDay(st, currentDay).note = e.target.value;
@@ -2686,7 +2720,7 @@ function shiftStatsWindow(delta) {
 function statsPeriodLabel(dates) {
   const first = dates[0];
   const last = dates[dates.length - 1];
-  return first === last ? shortDate(last) : `${dayMonth(first)} — ${shortDate(last)}`;
+  return first === last ? shortDate(last) : `${shortDate(first, first.slice(0,4) !== last.slice(0,4))} — ${shortDate(last)}`;
 }
 
 function chartDayLabel(iso, range) {
@@ -2703,7 +2737,7 @@ function chartPointLabel(iso, dates) {
 }
 
 function workoutCountInRange(days, dates) {
-  return dates.filter((iso) => days[iso] && (days[iso].workouts || []).length > 0).length;
+  return dates.filter(iso => hasTraining(days[iso])).length;
 }
 
 function exercisePoints(days, exerciseKeyValue, dates) {
@@ -2881,10 +2915,19 @@ function renderStats() {
   const totalWorkouts = workoutCountInRange(s.days, dates);
   const previousWorkouts = workoutCountInRange(s.days, previousDates);
   const workoutDelta = totalWorkouts - previousWorkouts;
-  const rangeLabel = statsRange === "week" ? "на этой неделе" : "за 30 дней";
-  const prevLabel = statsRange === "week" ? "с прошлой неделей" : "с прошлым периодом";
+  const rangeLabel = statsRange === "week" ? "за 7 дней" : "за 30 дней";
+  const prevLabel = statsRange === "week" ? "к прошлой неделе" : "к прошлому периоду";
   const colors = ["var(--chart-ink)", "var(--chart-secondary)"];
-  const recent = recentExercises(s.days, dates);
+  // Use the same names and primary muscles as the catalogue, even before a rename.
+  const log = exerciseLog(s);
+  const days = Object.fromEntries([...previousDates, ...dates].map(date => [date, {
+    workouts: (s.days[date]?.workouts || []).map(workout => {
+      const current = log.find(workout)?.exercise;
+      return current ? { ...workout, name: current.name, type: current.type || "reps",
+        target: current.target, muscleLevels: current.muscleLevels } : workout;
+    }),
+  }]));
+  const recent = recentExercises(days, dates);
   const measurementBlocks = MEASUREMENT_FIELDS.map((field, index) => {
     const points = measurementPoints(ensureMeasurements(s), field, dates);
     if (!points.length) return "";
@@ -2899,10 +2942,10 @@ function renderStats() {
     </section>`;
   }).join("");
 
-  const exGroups = periodExercises(s.days, dates);
+  const exGroups = periodExercises(days, dates);
   const byMuscle = new Map();
   const muscleSection = group => {
-    const name = muscleProfile(group).group;
+    const name = exerciseCategory(group);
     if (!byMuscle.has(name)) byMuscle.set(name, { cards: [], reps: 0, sessions: 0 });
     return byMuscle.get(name);
   };
@@ -2916,8 +2959,8 @@ function renderStats() {
       section.cards.push(`<section class="card stat-card exercise-stat"><div class="title">${esc(group.name)}</div>${rows}</section>`);
       return;
     }
-    const points = exercisePoints(s.days, group.key, dates);
-    const previous = exercisePoints(s.days, group.key, previousDates);
+    const points = exercisePoints(days, group.key, dates);
+    const previous = exercisePoints(days, group.key, previousDates);
     const total = points.reduce((a, p) => a + p.value, 0);
     const totalSets = points.reduce((a, p) => a + p.sets, 0);
     const previousTotal = previous.reduce((a, p) => a + p.value, 0);
@@ -2933,14 +2976,14 @@ function renderStats() {
     section.cards.push(`<section class="card stat-card exercise-stat">
       <div class="stat-card-head">
         <div class="title">${esc(group.name)}</div>
-        <div class="stat-pill" style="--pill-color:${color}">Всего: ${total}</div>
+        <div class="stat-pill" style="--pill-color:${color}">${total} повт.</div>
       </div>
       ${Charts.barChart(points, color)}
       <div class="stat-micro" style="--progress-color:${color}">
-        <span><b>${avg}</b> ср.</span>
-        <span><b>${best.value}</b> ${best.label}</span>
-        <span><b>${totalSets}</b> подх.</span>
-        <span class="delta ${deltaClass(delta)}"><b>${delta > 0 ? "+" : ""}${delta}%</b></span>
+        <span>В среднем<b>${cardioNumber(avg)} повт.</b><small>за тренировку</small></span>
+        <span>Лучший день<b>${best.value} повт.</b><small>${shortDate(best.date, false)}</small></span>
+        <span>Подходы<b>${totalSets}</b></span>
+        <span class="delta ${deltaClass(delta)}">Изменение<b>${delta > 0 ? "+" : ""}${delta}%</b></span>
       </div>
       ${
         setsWithWeights.length
@@ -2992,7 +3035,7 @@ function renderStats() {
     </div>
     <section class="card stat-summary">
       <div class="period-activity" aria-label="Дни тренировок за период" style="--days:${dates.length}">${dates.map(iso =>
-        `<span title="${dayMonth(iso)}" class="${s.days[iso]?.workouts?.length ? "trained" : ""}"></span>`).join("")}</div>
+        `<span title="${dayMonth(iso)}" class="${hasTraining(s.days[iso]) ? "trained" : ""}"></span>`).join("")}</div>
       <div>
         <div class="eyebrow">Всего тренировок</div>
         <div class="stat-big">${totalWorkouts}</div>
@@ -3004,7 +3047,7 @@ function renderStats() {
       </div>
     </section>
     ${recent.length ? `<section class="recent-stats"><h2>Последние упражнения</h2>
-      <div class="recent-list">${recent.map(({date, workout}, i) => `<button data-recent="${i}" aria-label="История · ${esc(workout.name)}"><time datetime="${date}">${dayMonth(date)}</time><span><b>${esc(workout.name)}</b><small>${esc(cardSummary(workout))}</small></span>${ICON.chevR}</button>`).join("")}</div>
+      <div class="recent-list">${recent.map(({date, workout}, i) => `<button data-recent="${i}" aria-label="История · ${esc(workout.name)}"><span><b>${esc(workout.name)}</b><small>${esc(cardSummary(workout))}</small></span><time datetime="${date}">${shortDate(date, false)}</time>${ICON.chevR}</button>`).join("")}</div>
       </section>` : ""}
     ${cardioSessions.length ? `<section class="card cardio-period"><h2>Кардио</h2><div class="stat-tiles">
       ${statTile("Дистанция", distance ? cardioNumber(distance) : "—", "км")}
@@ -3017,14 +3060,14 @@ function renderStats() {
     <section class="card stat-card">
       <div class="stat-card-head">
         <div class="title">Вес</div>
-        <div class="stat-pill blue">Средний: ${avgWeight} кг</div>
+        <div class="stat-pill blue">Средний · ${weightSeries.length ? cardioNumber(avgWeight) + " кг" : "—"}</div>
       </div>
       ${Charts.lineChart(weightSeries)}
-      <div class="stat-tiles">
-        ${statTile("Изменение", `${weightChange > 0 ? "+" : ""}${weightChange} кг`, "за период")}
-        ${statTile("Лучшая отметка", `${minWeight.value} кг`, minWeight.label)}
+      ${weightSeries.length ? `<div class="stat-tiles">
+        ${statTile("Изменение", weightSeries.length > 1 ? `${weightChange > 0 ? "+" : ""}${cardioNumber(weightChange)} кг` : "—", "за период")}
+        ${statTile("Минимум", `${cardioNumber(minWeight.value)} кг`, minWeight.label)}
         ${statTile("Записей", weightSeries.length, "за период")}
-      </div>
+      </div>` : ""}
     </section>
     ${measurementBlocks}
     </div>
@@ -3032,7 +3075,7 @@ function renderStats() {
   screens.stats.querySelectorAll("[data-recent]").forEach(button => {
     button.onclick = () => {
       const { workout } = recent[Number(button.dataset.recent)];
-      openHistory(exerciseLog(s).find(workout));
+      openHistory(log.find(workout));
     };
   });
   wireProgressTabs();
@@ -3364,7 +3407,7 @@ function renderEditableList(containerId, key, addBtnId) {
   document.getElementById(containerId).innerHTML = s[key]
     .map(
       (item, i) => `<div class="edit-row">
-        ${key === "exercises" ? `<button class="edit-catalog-item" data-edit-ex="${esc(item.id)}"><b>${esc(item.name)}</b><small>${item.type === "cardio" ? "Кардио" : "Силовая"} · ${esc(muscleProfile(item).group)}</small></button>` : `<input data-key="${key}" data-i="${i}" value="${esc(item.name)}" aria-label="Название" />`}
+        ${key === "exercises" ? `<button class="edit-catalog-item" data-edit-ex="${esc(item.id)}"><b>${esc(item.name)}</b><small>${esc(exerciseCategory(item))}</small></button>` : `<input data-key="${key}" data-i="${i}" value="${esc(item.name)}" aria-label="Название" />`}
         ${key === "habits" ? `<select data-frequency="${i}" aria-label="Частота привычки"><option value="daily" ${item.frequency !== "weekly" ? "selected" : ""}>Каждый день</option><option value="weekly" ${item.frequency === "weekly" ? "selected" : ""}>За неделю</option></select>${item.frequency === "weekly" ? `<input class="weekly-target-input" type="number" min="1" max="7" data-weekly-target="${i}" value="${item.weeklyTarget || 3}" aria-label="Цель за неделю">` : ""}` : ""}
         <button class="icon-x" aria-label="Удалить" data-del="${key}" data-i="${i}">${ICON.x}</button></div>`
     )
@@ -3493,6 +3536,21 @@ if (window.matchMedia("(display-mode: standalone)").matches || navigator.standal
 }
 
 // ---------- Старт ----------
+installDayPager(screens.today, {
+  enabled: () => currentTab === "today" && !calendarOpen,
+  prepare: () => {
+    // Commit a pending note or measurement while the old date is still selected.
+    const active = document.activeElement;
+    if (screens.today.contains(active) && active.matches("textarea,input")) active.blur();
+    const state = store.get();
+    const start = currentDay;
+    return {
+      preview: offset => dayParts(state, L.addDays(start, offset)),
+      select: offset => { currentDay = L.addDays(start, offset); renderToday(); },
+    };
+  },
+});
+
 let renderedChallengePhoto = challengePhotoIndex();
 show("today");
 flushAllSharedChallenges();

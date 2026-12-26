@@ -18,6 +18,14 @@ export function setWeightAt(workout, index) {
   return Number.isFinite(weight) && weight >= 0 ? weight : null;
 }
 
+export function hasTraining(day) {
+  return !!day?.workouts?.some(workout => {
+    if (workout.type !== "cardio") return workout.sets?.some(reps => Number(reps) > 0);
+    const { distance, minutes, note } = cardioMetrics(workout);
+    return distance || minutes || note.trim();
+  });
+}
+
 export function recordedSession(workout, date) {
   const session = { date, sets: [], cardio: [] };
   if (workout.type === "cardio") {

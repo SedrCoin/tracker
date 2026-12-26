@@ -1,6 +1,6 @@
-import { dayFigure, muscleLabels, muscleLevels, muscleProfile } from "./exercise-catalog.js?v=20261226-01";
+import { dayFigure, muscleLabels, muscleLevels, exerciseCategory } from "./exercise-catalog.js?v=20261227-01";
 import { cardioNumber as number, cardioSpeed } from "./cardio.js";
-import { bestSet } from "./exercise-log.js?v=20261226-01";
+import { bestSet } from "./exercise-log.js?v=20261227-01";
 
 const months = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const dayLabel = date => Number(date.slice(8)) + " " + months[Number(date.slice(5, 7)) - 1];
@@ -100,8 +100,8 @@ function mountChart(container, series) {
     data.innerHTML = `<div class="history-caption">${metric.title}</div>
       <div class="history-reading"><b></b><span></span></div>
       ${plot(metric)}
-      <div class="history-range${range.some(n => n.length > 6) ? " wide" : ""}"><span>${metric.key ? "За подход" : "За день"}, <br>${unit}</span>
-        <div>Мин.<b>${range[0]}</b></div><div>Сред.<b>${range[1]}</b></div><div>Макс.<b>${range[2]}</b></div>
+      <div class="history-range${range.some(n => n.length > 6) ? " wide" : ""}"><span>${metric.key ? "За подход" : "За день"}, ${unit}</span>
+        <div>Минимум<b>${range[0]}</b></div><div>Среднее<b>${range[1]}</b></div><div>Максимум<b>${range[2]}</b></div>
       </div>`;
     const slider = data.querySelector("input");
     const marker = data.querySelector(".history-marker");
@@ -111,7 +111,8 @@ function mountChart(container, series) {
       const pair = peak?.weight == null ? "" : metric.key === "weight"
         ? " × " + number(peak.reps) : " · " + number(peak.weight) + " кг";
       const result = number(value) + " " + unit + pair;
-      data.querySelector(".history-reading b").textContent = result;
+      data.querySelector(".history-reading b").innerHTML =
+        `${number(value)} <small>${unit}</small>${pair ? `<em>${pair}</em>` : ""}`;
       data.querySelector(".history-reading span").textContent = fullDate(date);
       if (!slider) return;
       slider.value = index;
@@ -137,10 +138,10 @@ function logTable(sessions, cardio, weighted, esc) {
       return `<tr>${i ? "<td></td>" : day}<td>${result}${note ? `<small>${esc(note)}</small>` : ""}</td>
         <td>${speed ? number(speed) : "—"}</td></tr>`;
     }).join("");
-    const pairs = sets.map(({ reps, weight }) => `<span>${weighted ? (weight == null ? "—" : number(weight)) + " <em>×</em> " : ""}${number(reps)}</span>`).join("");
-    return `<tr>${day}<td><div class="history-sets">${pairs}</div></td><td>${number(sum(sets, "reps"))}</td></tr>`;
+    const pairs = sets.map(({ reps, weight }) => `<span>${weighted ? `<b>${weight == null ? "—" : number(weight)}</b><em>×</em>` : ""}${number(reps)}</span>`).join("");
+    return `<tr>${day}<td><div class="history-sets">${pairs}</div></td><td><small>Всего</small> ${number(sum(sets, "reps"))} повт.</td></tr>`;
   }).join("");
-  return `<table class="history-table" aria-label="Результаты по дням">
+  return `<table class="history-table${cardio ? "" : " strength-log"}" aria-label="Результаты по дням">
     <thead><tr><th>Дата</th><th>${cardio ? "Дистанция и время" : weighted ? "Кг × повторы" : "По подходам"}</th>
       <th>${cardio ? "км/ч" : "Всего"}</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
@@ -166,7 +167,7 @@ export function mountExerciseHistory(dialog, exercise, sessions, { esc, closeIco
   const weighted = !cardio && sessions.some(s => s.sets.some(set => set.weight > 0));
   const metrics = cardio ? cardioMetrics : strengthMetrics(weighted);
   const series = metrics.map(m => seriesFor(m, sessions)).filter(Boolean);
-  const group = muscleProfile(exercise).group;
+  const group = exerciseCategory(exercise);
   const showCopy = sessions.length && onCopy;
   dialog.setAttribute("aria-label", "История упражнения " + exercise.name);
   dialog.innerHTML = `<header>
@@ -177,7 +178,7 @@ export function mountExerciseHistory(dialog, exercise, sessions, { esc, closeIco
   </header>
   <div class="history-content">
     ${series.length ? '<section class="history-chart" aria-label="Динамика"></section>' : ""}
-    ${sessions.length ? `<h3>Тренировки <small>${sessions.length}</small></h3>${logTable(sessions, cardio, weighted, esc)}`
+    ${sessions.length ? `<h3>Тренировки <small>${sessions.length}</small>${cardio ? "" : `<span>${weighted ? "Кг × повторы" : "По подходам"}</span>`}</h3>${logTable(sessions, cardio, weighted, esc)}`
       : '<p class="history-empty">Пока нет записей</p>'}
     ${muscleCard(exercise, esc)}
   </div>

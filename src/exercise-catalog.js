@@ -197,6 +197,13 @@ export function muscleProfile(exercise) {
   return { group, muscles: Object.keys(levels) };
 }
 
+// Group each exercise once, using the strongest muscle for arm isolation work.
+export function exerciseCategory(exercise) {
+  if (exercise.type === "cardio") return "Кардио";
+  const { group, muscles } = muscleProfile(exercise);
+  return group === "Руки" ? muscleLabels[muscles[0]] || group : group;
+}
+
 export function exerciseSearchTerms(exercise) {
   const automatic = movementByName(exercise.name);
   const { group, levels } = profile(exercise, automatic);

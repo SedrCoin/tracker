@@ -2,9 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  dayFigure, dayMuscles, exerciseLibrary, exerciseSearchTerms,
+  dayFigure, dayMuscles, exerciseCategory, exerciseLibrary, exerciseSearchTerms,
   muscleLabels, muscleLevels, muscleProfile,
 } from "../src/exercise-catalog.js";
+
+test("catalogue groups distinguish arm muscles and use the main muscle of custom exercises", () => {
+  for (const [name, category] of [
+    ["Подтягивания", "Спина"], ["Жим лёжа", "Грудь"], ["Подъём на бицепс", "Бицепс"],
+    ["Жим узким хватом", "Трицепс"], ["Сгибание запястий", "Предплечья"],
+  ]) assert.equal(exerciseCategory({ name }), category);
+  assert.equal(exerciseCategory({ name: "Своё", muscleLevels: { biceps: 1, triceps: 3 } }), "Трицепс");
+  assert.equal(exerciseCategory({ name: "Своё", target: "biceps" }), "Бицепс");
+  assert.equal(exerciseCategory({ name: "Бег", type: "cardio", muscleLevels: { calves: 3 } }), "Кардио");
+});
 
 test("compound exercises count in one group and keep assisting muscles searchable", () => {
   for (const [name, group] of [

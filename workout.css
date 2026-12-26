@@ -1,5 +1,5 @@
 /* Training overview */
-#screen-workouts { padding-top: calc(env(safe-area-inset-top) + 10px); }
+#screen-workouts { padding-top: calc(var(--safe-top) + 10px); }
 .training-board { grid-template-columns: minmax(0,1fr) clamp(106px,32vw,150px); gap: 6px; }
 .training-volume { padding: 5px 0 0 2px; min-width: 0; }
 .training-volume time { font-size: 13px; font-weight: 500; color: var(--muted); }
@@ -140,3 +140,25 @@
 .screen .ex-block .set-weight-chip span { font-weight: 550; }
 .history-copy svg { width: 18px; height: 18px; }
 .copy-workout:disabled,.history-copy:disabled { opacity: 1; cursor: default; }
+
+.movement-catalog .category-rail:not([hidden]) {
+  display: flex; flex: none; gap: 19px; align-items: center; overflow-x: auto; margin: -4px 0 4px;
+  overscroll-behavior-inline: contain; scrollbar-width: none; border-bottom: 1px solid var(--hairline);
+}
+.category-rail::-webkit-scrollbar { display: none; }
+.category-rail button {
+  position: relative; white-space: nowrap; border: 0; background: none; color: var(--muted);
+  font: inherit; font-size: 14px; font-weight: 550; padding: 0 0 5px; min-height: 41px; cursor: pointer;
+}
+.category-rail [aria-pressed=true] { color: var(--accent-text); }
+.category-rail [aria-pressed=true]::after {
+  content: ""; height: 3px; border-radius: 4px; background: var(--signal); position: absolute; inset: auto 0 0;
+}
+.movement-catalog .catalog-filters [aria-pressed=true] { background: var(--signal); color: #241306; border-color: transparent; }
+.movement-catalog .catalog-group h3 { color: var(--accent-text); }
+.movement-catalog .movement-category { display: none; }
+.quick-exercises .movement-text .movement-category { font-size: 12px; color: var(--accent-text); font-weight: 550; grid-row: 1; }
+.quick-exercises .movement-text { gap: 3px; }
+.entry-bests b { font-size: clamp(13px,3.8vw,16px); }
+.entry-bests { padding-block: 13px; }
+.entry-bests span { gap: 6px; }

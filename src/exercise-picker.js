@@ -1,5 +1,5 @@
-import { dayFigure, exerciseSearchTerms, muscleProfile, muscleLevels, muscleLabels } from "./exercise-catalog.js?v=20261226-01";
-import { exerciseKey, bestSet } from "./exercise-log.js?v=20261226-01";
+import { dayFigure, exerciseCategory, exerciseSearchTerms, muscleProfile, muscleLevels, muscleLabels } from "./exercise-catalog.js?v=20261227-01";
+import { exerciseKey, bestSet } from "./exercise-log.js?v=20261227-01";
 import { cardioNumber, cardioSummary } from "./cardio.js";
 
 export function setLabel(set) {
@@ -16,14 +16,15 @@ function shortDay(date) {
 }
 
 export function catalogRow({ exercise, sessions }, index, { esc, plus, chart }, last = sessions[0]) {
-  const { group, muscles } = muscleProfile(exercise);
+  const { muscles } = muscleProfile(exercise);
+  const group = exerciseCategory(exercise);
   const rear = ["upper-back", "lower-back", "triceps", "hamstring", "gluteal"].includes(muscles[0]);
   const detail = last ? `${shortDay(last.date)} · ${sessionLabel(last)}`
     : muscles.slice(0, 3).map(id => muscleLabels[id]).join(" · ") || group;
   return `<div class="catalog-row movement-row">
     <button data-details="${index}" aria-label="История и мышцы · ${esc(exercise.name)}">
       <span class="movement-figure" aria-hidden="true">${dayFigure({ levels: muscleLevels(exercise) }, rear ? "back" : "front")}</span>
-      <span class="movement-text"><b>${esc(exercise.name)}</b><small>${last ? chart : ""}${esc(detail)}</small></span>
+      <span class="movement-text"><b>${esc(exercise.name)}</b><small class="movement-category">${esc(group)}</small><small>${last ? chart : ""}${esc(detail)}</small></span>
     </button>
     <button data-pick="${index}" aria-label="Добавить ${esc(exercise.name)}">${plus}</button>
   </div>`;
@@ -34,22 +35,43 @@ export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate
   dialog.innerHTML = `<header><h2 tabindex="-1" autofocus>Упражнения</h2><button class="dialog-close" aria-label="Закрыть">${icons.x}</button></header>
     <form class="exercise-search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" autocomplete="off" maxlength="100" aria-label="Название упражнения" placeholder="Поиск по названию или мышце"></form>
     <div class="catalog-filters" role="group" aria-label="Фильтр упражнений">${[["all","Все"],["personal","Мои"],["reps","Силовые"],["cardio","Кардио"]].map(([key,label]) => `<button data-filter="${key}" aria-pressed="${key === "all"}">${label}</button>`).join("")}</div>
+    <div class="category-rail" role="group" aria-label="Группа мышц"></div>
     <div class="catalog-results"></div>
     <button class="new-movement" data-create>${icons.pencil}<span>Своё упражнение</span></button>`;
   const field = dialog.querySelector("input");
   const results = dialog.querySelector(".catalog-results");
   const catalog = items.map((item, index) => ({
-    ...item, index, group: muscleProfile(item.exercise).group, terms: exerciseSearchTerms(item.exercise).map(exerciseKey),
+    ...item, index, group: exerciseCategory(item.exercise), terms: exerciseSearchTerms(item.exercise).map(exerciseKey),
   })).sort((a, b) => a.exercise.name.localeCompare(b.exercise.name, "ru"));
-  let kind = "all";
+  const rail = dialog.querySelector(".category-rail");
+  let kind = "all", category = "";
+  const order = ["Грудь", "Спина", "Бицепс", "Трицепс", "Плечи", "Ноги", "Кор", "Предплечья", "Всё тело", "Кардио", "Другое"];
+  function drawCategories() {
+    const groups = order.filter(group => catalog.some(entry => entry.group === group && matchesKind(entry)));
+    rail.hidden = groups.length < 2;
+    rail.innerHTML = ["", ...groups].map(name =>
+      `<button data-category="${name}" aria-pressed="${name === category}">${name || "Все группы"}</button>`).join("");
+    rail.scrollLeft = 0;
+  }
+  function matchesKind({ source, exercise }) {
+    return kind === "all" || (kind === "personal" ? source === "personal" : kind === (exercise.type || "reps"));
+  }
+  rail.onclick = event => {
+    const button = event.target.closest("[data-category]");
+    if (!button) return;
+    category = button.dataset.category;
+    for (const option of rail.children) option.setAttribute("aria-pressed", String(button === option));
+    button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    draw();
+  };
   let matches = [];
   function draw() {
     const query = field.value.trim();
     const search = exerciseKey(query);
     const words = query.split(/\s+/).map(exerciseKey).filter(Boolean);
-    matches = catalog.filter(({ exercise, source, terms }) => {
-      if (kind === "personal" && source !== "personal") return false;
-      if (kind !== "all" && kind !== "personal" && (exercise.type || "reps") !== kind) return false;
+    matches = catalog.filter(entry => {
+      const { group, terms } = entry;
+      if (!matchesKind(entry) || (category && category !== group)) return false;
       return !search || terms.some(t => t.includes(search)) || words.every(word => terms.some(t => t.includes(word)));
     });
     if (search) {
@@ -58,13 +80,15 @@ export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate
     }
     const groups = new Map();
     for (const entry of matches) {
-      const title = entry.source === "personal" ? "Мои упражнения" : entry.source === "archive" ? "Из истории" : entry.group;
-      if (!groups.has(title)) groups.set(title, []);
-      groups.get(title).push(entry);
+      if (!groups.has(entry.group)) groups.set(entry.group, []);
+      groups.get(entry.group).push(entry);
     }
-    const rank = name => name === "Мои упражнения" ? 0 : name === "Из истории" ? 2 : 1;
-    results.innerHTML = [...groups].sort(([a],[b]) => rank(a) - rank(b) || a.localeCompare(b, "ru"))
-      .map(([group, entries]) => `<section class="catalog-group"><h3>${icons.esc(group)}<small>${entries.length}</small></h3>${entries.map(entry => catalogRow(entry, entry.index, icons)).join("")}</section>`).join("")
+    const rank = ([name, rows]) => (rows.some(row => row.source === "personal") ? 0 : order.length) + order.indexOf(name);
+    results.innerHTML = [...groups].sort((a,b) => rank(a) - rank(b))
+      .map(([group, entries]) => {
+        if (!search) entries.sort((a,b) => Number(b.source === "personal") - Number(a.source === "personal"));
+        return `<section class="catalog-group"><h3>${icons.esc(group)}<small>${entries.length}</small></h3>${entries.map(entry => catalogRow(entry, entry.index, icons)).join("")}</section>`;
+      }).join("")
       || `<p class="catalog-empty">${query ? "Совпадений нет" : "В этой группе пока нет упражнений"}</p>`;
     dialog.querySelector("[data-create] span").textContent = query && !matches.length ? `Добавить «${query}»` : "Своё упражнение";
     results.scrollTop = 0;
@@ -89,10 +113,13 @@ export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate
     const button = event.target.closest("[data-filter]");
     if (!button || button.dataset.filter === kind) return;
     kind = button.dataset.filter;
+    category = "";
+    drawCategories();
     dialog.querySelectorAll("[data-filter]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
     draw();
   };
   field.oninput = draw;
+  drawCategories();
   draw();
 }
 
