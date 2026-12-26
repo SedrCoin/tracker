@@ -1,0 +1,139 @@
+import { dayFigure, exerciseSearchTerms, muscleProfile, muscleLevels, muscleLabels } from "./exercise-catalog.js?v=20261226-01";
+import { exerciseKey, bestSet } from "./exercise-log.js?v=20261226-01";
+import { cardioNumber, cardioSummary } from "./cardio.js";
+
+export function setLabel(set) {
+  return set.weight == null ? `${set.reps} повт.` : `${cardioNumber(set.weight)} кг × ${set.reps}`;
+}
+
+export function sessionLabel(session) {
+  if (session.cardio.length) return cardioSummary({ cardio: session.cardio.at(-1) });
+  return setLabel(bestSet(session.sets));
+}
+
+function shortDay(date) {
+  return new Date(date + "T12:00:00").toLocaleDateString("ru", { day: "numeric", month: "short" }).replace(".", "");
+}
+
+export function catalogRow({ exercise, sessions }, index, { esc, plus, chart }, last = sessions[0]) {
+  const { group, muscles } = muscleProfile(exercise);
+  const rear = ["upper-back", "lower-back", "triceps", "hamstring", "gluteal"].includes(muscles[0]);
+  const detail = last ? `${shortDay(last.date)} · ${sessionLabel(last)}`
+    : muscles.slice(0, 3).map(id => muscleLabels[id]).join(" · ") || group;
+  return `<div class="catalog-row movement-row">
+    <button data-details="${index}" aria-label="История и мышцы · ${esc(exercise.name)}">
+      <span class="movement-figure" aria-hidden="true">${dayFigure({ levels: muscleLevels(exercise) }, rear ? "back" : "front")}</span>
+      <span class="movement-text"><b>${esc(exercise.name)}</b><small>${last ? chart : ""}${esc(detail)}</small></span>
+    </button>
+    <button data-pick="${index}" aria-label="Добавить ${esc(exercise.name)}">${plus}</button>
+  </div>`;
+}
+
+export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate }) {
+  dialog.setAttribute("aria-label", "Упражнения");
+  dialog.innerHTML = `<header><h2 tabindex="-1" autofocus>Упражнения</h2><button class="dialog-close" aria-label="Закрыть">${icons.x}</button></header>
+    <form class="exercise-search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" autocomplete="off" maxlength="100" aria-label="Название упражнения" placeholder="Поиск по названию или мышце"></form>
+    <div class="catalog-filters" role="group" aria-label="Фильтр упражнений">${[["all","Все"],["personal","Мои"],["reps","Силовые"],["cardio","Кардио"]].map(([key,label]) => `<button data-filter="${key}" aria-pressed="${key === "all"}">${label}</button>`).join("")}</div>
+    <div class="catalog-results"></div>
+    <button class="new-movement" data-create>${icons.pencil}<span>Своё упражнение</span></button>`;
+  const field = dialog.querySelector("input");
+  const results = dialog.querySelector(".catalog-results");
+  const catalog = items.map((item, index) => ({
+    ...item, index, group: muscleProfile(item.exercise).group, terms: exerciseSearchTerms(item.exercise).map(exerciseKey),
+  })).sort((a, b) => a.exercise.name.localeCompare(b.exercise.name, "ru"));
+  let kind = "all";
+  let matches = [];
+  function draw() {
+    const query = field.value.trim();
+    const search = exerciseKey(query);
+    const words = query.split(/\s+/).map(exerciseKey).filter(Boolean);
+    matches = catalog.filter(({ exercise, source, terms }) => {
+      if (kind === "personal" && source !== "personal") return false;
+      if (kind !== "all" && kind !== "personal" && (exercise.type || "reps") !== kind) return false;
+      return !search || terms.some(t => t.includes(search)) || words.every(word => terms.some(t => t.includes(word)));
+    });
+    if (search) {
+      const rank = ({ terms: [name] }) => name === search ? 0 : name.startsWith(search) ? 1 : 2;
+      matches.sort((a, b) => rank(a) - rank(b));
+    }
+    const groups = new Map();
+    for (const entry of matches) {
+      const title = entry.source === "personal" ? "Мои упражнения" : entry.source === "archive" ? "Из истории" : entry.group;
+      if (!groups.has(title)) groups.set(title, []);
+      groups.get(title).push(entry);
+    }
+    const rank = name => name === "Мои упражнения" ? 0 : name === "Из истории" ? 2 : 1;
+    results.innerHTML = [...groups].sort(([a],[b]) => rank(a) - rank(b) || a.localeCompare(b, "ru"))
+      .map(([group, entries]) => `<section class="catalog-group"><h3>${icons.esc(group)}<small>${entries.length}</small></h3>${entries.map(entry => catalogRow(entry, entry.index, icons)).join("")}</section>`).join("")
+      || `<p class="catalog-empty">${query ? "Совпадений нет" : "В этой группе пока нет упражнений"}</p>`;
+    dialog.querySelector("[data-create] span").textContent = query && !matches.length ? `Добавить «${query}»` : "Своё упражнение";
+    results.scrollTop = 0;
+  }
+  const create = () => onCreate(field.value.trim(), ["reps", "cardio"].includes(kind) ? kind : null);
+  results.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.hasAttribute("data-pick")) onPick(items[+button.dataset.pick]);
+    else onDetails(items[+button.dataset.details]);
+  };
+  dialog.querySelector("form").onsubmit = event => {
+    event.preventDefault();
+    if (!field.value.trim()) return;
+    const exact = matches.find(item => exerciseKey(item.exercise.name) === exerciseKey(field.value));
+    if (exact || matches.length === 1) onDetails(exact || matches[0]);
+    else if (!matches.length) create();
+    else field.blur();
+  };
+  dialog.querySelector("[data-create]").onclick = create;
+  dialog.querySelector(".catalog-filters").onclick = event => {
+    const button = event.target.closest("[data-filter]");
+    if (!button || button.dataset.filter === kind) return;
+    kind = button.dataset.filter;
+    dialog.querySelectorAll("[data-filter]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+    draw();
+  };
+  field.oninput = draw;
+  draw();
+}
+
+// Manual levels are optional. Leaving auto mode untouched keeps recognition live on rename.
+export function mountMuscles(form, existing) {
+  const root = form.querySelector(".muscle-editor");
+  const options = ["Нет", "Лёгкая", "Средняя", "Основная"];
+  let manual = existing?.muscleLevels || existing?.target ? muscleLevels(existing) : null;
+  let changed = false;
+  const levels = () => manual ?? muscleLevels({ name: form.querySelector("#exercise-name").value, type: form.elements.kind.value });
+  root.innerHTML = `<div class="muscle-editor-head"><strong>Нагрузка на мышцы</strong>
+    <button type="button" class="auto-muscles">Авто</button></div>
+    <div class="muscle-preview" aria-hidden="true"></div>
+    <div class="muscle-choices">${Object.entries(muscleLabels).map(([key, label]) => `
+      <label><span>${label}</span>
+      <select aria-label="${label}" data-muscle="${key}">${options.map((text, i) => `<option value="${i}">${text}</option>`).join("")}</select></label>`).join("")}</div>`;
+  const auto = root.querySelector(".auto-muscles");
+  const fields = root.querySelectorAll("select");
+  function paint() {
+    const current = levels();
+    auto.setAttribute("aria-pressed", String(!manual));
+    for (const field of fields) {
+      field.value = current[field.dataset.muscle] || 0;
+      field.parentElement.dataset.level = field.value;
+    }
+    root.querySelector(".muscle-preview").innerHTML = ["front","back"].map(side => dayFigure({ levels: current }, side)).join("");
+  }
+  auto.onclick = () => { changed = true; manual = null; paint(); };
+  for (const field of fields) field.onchange = () => {
+    changed = true;
+    manual ??= levels();
+    if (+field.value) manual[field.dataset.muscle] = +field.value;
+    else delete manual[field.dataset.muscle];
+    paint();
+  };
+  form.addEventListener("input", event => { if (!manual && !event.target.matches("[data-muscle]")) paint(); });
+  paint();
+  return exercise => {
+    if (!changed) return;
+    delete exercise.target;
+    if (manual) exercise.muscleLevels = manual;
+    else delete exercise.muscleLevels;
+  };
+}

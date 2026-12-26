@@ -1,0 +1,142 @@
+/* Training overview */
+#screen-workouts { padding-top: calc(env(safe-area-inset-top) + 10px); }
+.training-board { grid-template-columns: minmax(0,1fr) clamp(106px,32vw,150px); gap: 6px; }
+.training-volume { padding: 5px 0 0 2px; min-width: 0; }
+.training-volume time { font-size: 13px; font-weight: 500; color: var(--muted); }
+.screen .training-volume h1 { margin-top: 6px; font-size: clamp(26px,8.05vw,39px); letter-spacing: -.042em; }
+.board-totals { margin-top: 18px; gap: clamp(12px,4.6vw,27px); }
+.board-totals span { gap: 0; font-size: 12px; }
+.board-totals b { line-height: 1.2; font-size: clamp(23px,6.6vw,30px); font-weight: 560; }
+.training-volume [data-active-muscles] { color: var(--accent-text); margin: 11px 0 0; white-space: normal; font-size: 13px; font-weight: 550; }
+.training-volume [data-active-muscles]:empty { display: none; }
+.board-figure {
+  box-shadow: none; height: clamp(184px,50vw,216px); border-radius: 0; padding: 0;
+  background: radial-gradient(ellipse at 50% 52%, color-mix(in srgb,var(--signal) 12%,transparent), transparent 70%);
+  perspective: 540px;
+}
+.board-figure .body-turn { position: absolute; inset: 3px 0 15px; perspective: 540px; }
+.board-figure .body-face {
+  display: block; position: absolute; inset: 0; opacity: 1; transform: rotateY(0);
+}
+.board-figure .body-face .muscle-figure { margin: auto; height: 100%; width: 100%; }
+/* Explicit face visibility avoids WebKit flattening both SVGs into one layer. */
+.board-figure[data-side="front"] .body-face:last-child { opacity: 0; transform: rotateY(-65deg); }
+.board-figure[data-side="back"] .body-face:first-child { opacity: 0; transform: rotateY(65deg); }
+.board-figure .turn-icon { position: absolute; width: 55px; bottom: 0; color: var(--accent-text); }
+@media (prefers-reduced-motion: no-preference) {
+  .board-figure .body-face { transition: transform .28s ease-out .18s, opacity .12s linear .16s; }
+  .board-figure[data-side="front"] .body-face:last-child,
+  .board-figure[data-side="back"] .body-face:first-child { transition: transform .25s ease-in, opacity .12s linear .16s; }
+}
+.workout-actions { margin: 14px 0 16px; }
+#open-catalog,.copy-workout,.new-movement,.remove-from-catalog {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+  min-height: 49px; padding: 8px 12px; border-radius: 14px; cursor: pointer; border: 0;
+  background: var(--signal); color: #20160f; font: inherit; font-size: 16px; font-weight: 620; letter-spacing: -.012em;
+}
+#open-catalog svg,.copy-workout svg,.new-movement svg { flex: none; width: 19px; height: 19px; }
+.copy-workout,.new-movement,.remove-from-catalog { background: transparent; color: var(--muted); font-weight: 550; font-size: 14px; }
+.copy-workout { color: var(--text); min-height: 44px; margin: 6px auto; width: fit-content; }
+.copy-workout svg { color: var(--accent-text); }
+.copy-dialog textarea { flex: 1; background: var(--surface); color: var(--text); border-radius: 14px; padding: 14px; font: inherit; }
+.quick-exercises { margin-top: 25px; }
+.quick-exercises h2 { font-size: 21px; margin: 0 0 8px; }
+.quick-exercises .movement-row { margin-inline: 0; }
+.quick-exercises .movement-row:last-child { border-bottom: 0; }
+
+/* Both the dashboard and the full catalog separate details from adding a set. */
+.movement-row { margin-inline: 10px 6px; min-width: 0; align-items: center; }
+.movement-row [data-details] { flex: 1; min-width: 0; gap: 12px; padding: 9px 0; }
+.movement-figure {
+  display: grid; place-items: center; flex: none; width: 45px; height: 53px; border-radius: 12px;
+  background: var(--surface-2);
+}
+.quick-exercises .movement-figure { background: var(--surface); }
+.movement-figure .muscle-figure { display: block; width: 24px; height: 47px; }
+.movement-text { display: grid; gap: 4px; min-width: 0; }
+.movement-text b { font-size: 16px; font-weight: 570; line-height: 1.22; overflow-wrap: anywhere; letter-spacing: -.015em; }
+.movement-text small { font-size: 13px; display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.movement-text small svg { height: 14px; width: 14px; margin-right: 4px; vertical-align: -2px; color: var(--accent-text); }
+.movement-row button[data-pick] { flex: none; width: 48px; min-height: 50px; justify-content: center; }
+.movement-row button[data-pick] svg {
+  background: color-mix(in srgb,var(--signal) 14%,transparent); border: none; padding: 7px;
+  width: 32px; height: 32px; color: var(--accent-text);
+}
+.movement-catalog { overflow: hidden; }
+.movement-catalog header { margin-bottom: 14px; }
+.movement-catalog .exercise-search { margin-bottom: 11px; }
+.movement-catalog .catalog-filters { padding-bottom: 12px; }
+.movement-catalog .catalog-results { flex: 1; }
+.movement-catalog .catalog-group { background: transparent; border: 0; border-radius: 0; }
+.movement-catalog .catalog-group h3 {
+  background: transparent; border-bottom: 1px solid var(--hairline); padding: 10px 0;
+  letter-spacing: -.012em; font-size: 18px; font-weight: 600;
+}
+.movement-catalog .movement-row { margin-inline: 0; }
+.movement-catalog .new-movement {
+  flex: none; min-height: 47px; margin-top: 8px; background: var(--surface); color: var(--text); font-size: 15px;
+}
+.new-movement span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.movement-catalog .new-movement svg { color: var(--accent-text); }
+@media (max-width: 365px) {
+  .movement-catalog .catalog-filters { gap: 4px; }
+  .movement-catalog .catalog-filters button { padding-inline: 9px; font-size: 12px; }
+}
+
+/* Break out the record and the most recent performance directly below the title. */
+.entry-history {
+  display: flex; flex-direction: column; align-items: stretch; width: calc(100% - 32px);
+  margin: 0 16px 13px; padding: 0; background: transparent; color: var(--text); border: 0;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.entry-history-link { display: flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 560; color: var(--accent-text); }
+.entry-history-link svg { width: 16px; height: 16px; }
+.entry-history-link svg:last-child { width: 12px; }
+.entry-bests {
+  margin-top: 8px; padding: 11px 12px; display: flex; gap: 6px; justify-content: space-between;
+  background: var(--surface-2); border-radius: 12px;
+}
+.entry-bests span { display: grid; gap: 4px; color: var(--muted); font-size: 12px; min-width: 0; }
+.entry-bests b { color: var(--text); font-size: 14px; font-weight: 590; overflow-wrap: anywhere; }
+.entry-bests span:first-child b { color: var(--accent-text); }
+.screen .set-labels:not(.with-weight),.screen .ex-block .set-main:not(.with-weight) { grid-template-columns: 24px minmax(88px,1fr); }
+.screen .ex-block .set-main.with-weight,.screen .set-labels.with-weight { grid-template-columns: 20px minmax(88px,1fr) minmax(75px,30%); }
+.screen .ex-block .set-weight-chip input { font-size: 17px; }
+.ex-block .weight-hint { font-size: 12px; color: var(--accent-text); padding: 4px 16px 7px; text-align: right; }
+@media (max-width: 360px) {
+  .entry-bests { padding-inline: 8px; }
+  .entry-bests span { font-size: 11px; }
+  .entry-bests b { font-size: 12px; }
+}
+.exercise-form .exercise-kind { margin-block: 6px; }
+.muscle-editor-head { display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+.muscle-editor-head strong { font-weight: 600; }
+.auto-muscles {
+  border-radius: 20px; font: inherit; font-weight: 550; font-size: 13px; color: var(--muted); background: transparent;
+  cursor: pointer; min-height: 34px; min-width: 68px; border: 1px solid var(--border);
+}
+.auto-muscles[aria-pressed=true] { border-color: var(--accent-text); color: var(--accent-text); }
+.muscle-preview {
+  display: flex; gap: 25px; padding: 7px; align-items: center; justify-content: center; margin: 6px 0;
+  background: var(--surface); border-radius: 15px; position: sticky; top: 0; z-index: 1;
+}
+.muscle-preview .muscle-figure { display: block; height: clamp(100px,18dvh,154px); width: 80px; }
+.muscle-choices label { display: flex; align-items: center; gap: 9px; padding: 5px 0; min-height: 49px; border-bottom: 1px solid var(--hairline); }
+.muscle-choices label::before { content: ""; height: 9px; width: 9px; flex: none; background: var(--border); border-radius: 50%; }
+.muscle-choices label[data-level="1"]::before { background: #9b645d; }
+.muscle-choices label[data-level="2"]::before { background: #d95942; }
+.muscle-choices label[data-level="3"]::before { background: #ff492e; }
+.muscle-choices label span { font-size: 15px; flex: 1; }
+.muscle-choices select {
+  max-width: 50%; border: 0; padding: 0 6px; background: transparent; font: inherit;
+  color: var(--text); min-height: 39px; cursor: pointer; text-align: right;
+}
+.muscle-choices [data-level="0"] select { color: var(--muted); }
+.exercise-form .form-submit { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 10px 0 5px var(--bg); }
+@media (max-height: 540px) { .muscle-preview { position: static; } }
+
+.screen .ex-block .weight-switch { min-height: 40px; background: transparent; padding: 4px 0 4px 5px; font-size: 13px; font-weight: 550; color: var(--text); }
+.screen .ex-block .reps-input { background-color: var(--surface-2); }
+.screen .ex-block .set-weight-chip span { font-weight: 550; }
+.history-copy svg { width: 18px; height: 18px; }
+.copy-workout:disabled,.history-copy:disabled { opacity: 1; cursor: default; }

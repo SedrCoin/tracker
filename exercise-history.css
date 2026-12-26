@@ -1,0 +1,107 @@
+.exercise-dialog.history-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.history-dialog > header { flex: none; gap: 8px; margin: 0 0 14px; }
+.history-title { flex: 1; min-width: 0; max-height: 23dvh; overflow-y: auto; overflow-wrap: anywhere; }
+.history-title small { display: block; color: var(--accent-text); font-size: 13px; font-weight: 560; margin-bottom: 4px; }
+.history-dialog .history-title h2 { font-size: clamp(24px, 6.7vw, 32px); line-height: 1.12; }
+.history-dialog button:not(.dialog-close) {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; font: inherit; color: var(--text); background: var(--surface-2); cursor: pointer;
+}
+.history-dialog .history-edit { flex: none; width: 40px; height: 40px; border-radius: 50%; }
+.history-content {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-bottom: 12px; scrollbar-width: thin; overflow-wrap: anywhere;
+}
+.history-chart, .history-muscles {
+  padding: clamp(11px, 3.6vw, 18px); border-radius: 18px;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.history-metrics {
+  display: flex; align-items: stretch; padding: 3px; border-radius: 12px;
+  background: var(--surface-2); margin: -2px -2px 14px;
+}
+.history-dialog .history-metrics button {
+  flex: 1; min-height: 36px; border-radius: 9px; color: var(--muted);
+  font-size: clamp(12px, 3.5vw, 14px); font-weight: 550; padding: 3px;
+}
+.history-dialog .history-metrics [aria-pressed="true"] { color: var(--bg); background: var(--text); }
+.history-caption, .history-reading span, .history-axis, .history-range { font-size: 12px; color: var(--muted); }
+.history-reading, .history-axis { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; }
+.history-reading { margin: 3px 0; }
+.history-reading b { font-size: clamp(22px,6.1vw,28px); font-weight: 580; letter-spacing: -.025em; }
+.history-reading span { flex: none; }
+.history-graph {
+  display: grid; grid-template-columns: auto minmax(0,1fr); column-gap: 12px; margin-top: 6px;
+  grid-template-rows: clamp(82px, 12dvh, 118px) auto;
+}
+.history-scale {
+  display: flex; flex-direction: column; justify-content: space-between; text-align: right;
+  font-size: 11px; line-height: 12px; color: var(--muted);
+  margin-block: calc(clamp(82px, 12dvh, 118px) * .12 - 6px);
+}
+.history-scale span:only-child { margin-block: auto; }
+.history-plot { position: relative; margin-right: 6px; color: var(--chart-ink); }
+.history-plot svg { width: 100%; height: 100%; display: block; }
+.history-plot i {
+  display: block; position: absolute; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; border: 1.5px solid var(--surface); transform: translate(-50%, -50%);
+}
+.history-marker { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb,currentColor 48%,transparent); }
+.history-marker i { width: 12px; height: 12px; border-width: 2px; box-shadow: 0 0 0 3px color-mix(in srgb,currentColor 18%,transparent); }
+/* A native range over the plot supports tapping, scrubbing and keyboard navigation. */
+.history-plot input[type="range"] {
+  position: absolute; inset: 0 -8px; width: calc(100% + 16px); height: 100%;
+  background: transparent; opacity: 0; margin: 0; padding: 0; cursor: ew-resize; touch-action: pan-y;
+}
+.history-plot:has(:focus-visible) { outline: 1px solid var(--field-border); outline-offset: 3px; border-radius: 6px; }
+.history-axis { grid-column: 2; font-size: 11px; }
+.history-range {
+  display: grid; grid-template-columns: auto repeat(3,minmax(0,1fr)); gap: 4px;
+  border-top: 1px solid var(--border); padding-top: 12px; margin-top: 13px;
+  align-items: end; line-height: 1.35; text-align: right;
+}
+.history-range span { text-align: left; }
+.history-range.wide { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.history-range.wide span { grid-column: 1 / -1; }
+.history-range.wide br { display: none; }
+.history-range b { display: block; color: var(--text); font-weight: 580; font-size: clamp(15px,4.4vw,19px); }
+.history-range div:last-child b { color: var(--accent-text); }
+.history-content h3 { margin: 20px 0 6px; font-size: 21px; font-weight: 600; letter-spacing: -.025em; }
+.history-content h3 small {
+  display: inline-block; vertical-align: 2px; padding: 2px 7px;
+  border-radius: 8px; background: var(--surface-2); font-size: 13px; color: var(--text); font-weight: 550;
+}
+.history-table {
+  border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%;
+  font-size: 14px; line-height: 1.5; text-align: left;
+}
+.history-table th, .history-table td { border-bottom: 1px solid var(--hairline); padding: 11px 3px; font-weight: 520; }
+.history-table tr > :first-child { padding-left: 0; width: clamp(59px,17vw,80px); }
+.history-table tr > :last-child { padding-right: 0; width: clamp(50px,14vw,68px); text-align: right; }
+.history-table thead th {
+  position: sticky; top: 0; z-index: 1; padding-block: 8px;
+  color: var(--muted); background: var(--bg); font-size: 12px;
+}
+.history-table tbody td:last-child { font-size: 16px; font-weight: 610; }
+.history-table small { display: block; color: var(--muted); font-size: 11px; }
+.history-table td small { font-size: 13px; font-weight: 450; }
+.history-sets { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 13px; }
+.history-sets span { display: inline-block; }
+.history-sets em { color: var(--muted); font-style: normal; font-size: 12px; }
+.history-empty { color: var(--muted); font-size: 15px; margin: 14px 0; }
+.history-muscles { display: flex; align-items: center; gap: 15px; margin-top: 20px; font-size: 15px; }
+.history-muscles > div:first-child { display: flex; gap: 4px; width: 46%; max-width: 174px; flex: none; }
+.history-muscles .muscle-figure { display: block; width: calc(50% - 2px); height: auto; }
+.history-muscles > div:last-child { display: grid; gap: 12px; }
+.history-muscles small { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.history-actions {
+  flex: none; display: flex; align-items: stretch; gap: 8px; padding-top: 12px;
+  border-top: 1px solid var(--hairline); font-size: clamp(13px,3.8vw,16px); font-weight: 600;
+}
+.history-actions button { min-height: 48px; border-radius: 14px; flex: 1; padding: 6px; }
+.history-dialog .history-actions .history-add { background: var(--signal); color: #24190e; }

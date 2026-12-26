@@ -6,7 +6,11 @@ import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
 import { createProgressMap } from "./progress-map.js?v=20261220-02";
 
-import { exerciseSearchTerms, frequentExercises, dayFigure, dayMuscles, muscleProfile, targetOptions } from "./exercise-catalog.js?v=20261127-05";
+import { exerciseLibrary, dayFigure, dayMuscles, muscleProfile } from "./exercise-catalog.js?v=20261226-01";
+import { exerciseKey, exerciseLog, quickExercises, trainingHints, nextSetWeight, setWeightAt, promptEntries } from "./exercise-log.js?v=20261226-01";
+import { catalogRow, mountCatalog, mountMuscles, sessionLabel, setLabel } from "./exercise-picker.js?v=20261226-01";
+import { mountExerciseHistory } from "./exercise-history-view.js?v=20261226-01";
+import { workoutPrompt, exercisePrompt } from "./workout-prompt.js?v=20261226-01";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
 import { glassTabs } from "./glass-tabs.js";
 import {
@@ -37,7 +41,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261220-03";
+const APP_VERSION = "20261226-01";
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
@@ -50,7 +54,6 @@ let challengeDetailId = null;
 let challengeStartDraft = null;
 let calendarOpen = false;
 let currentTab = "today";
-let chipMenuExerciseId = null;
 const expandedWorkoutByDay = new Map();
 const openStatGroups = new Set();
 let onboardingStep = 0;
@@ -385,25 +388,6 @@ function cleanExerciseName(name) {
     .replace(/\s+/g, " ")
     .trim();
   return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : "Упражнение";
-}
-
-function exerciseKey(name) {
-  return String(name || "")
-    .trim()
-    .toLowerCase()
-    .replace(/ё/g, "е")
-    .replace(/[«»"']/g, "")
-    .replace(/[^a-zа-я0-9]+/gi, "");
-}
-
-function uniqueExercises(exercises) {
-  const seen = new Set();
-  return exercises.filter((ex) => {
-    const key = exerciseKey(ex.name);
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }
 
 function ensureChallenges(state) {
@@ -1483,61 +1467,13 @@ function sumSets(sets) {
   return (sets || []).reduce((a, b) => a + b, 0);
 }
 
-function setWeightAt(workout, index) {
-  if (Array.isArray(workout.setWeights) && workout.setWeights[index] != null) {
-    const v = Number(workout.setWeights[index]);
-    return isFinite(v) ? Math.round(v * 10) / 10 : null;
-  }
-  if (workout.weight != null) {
-    const v = Number(workout.weight);
-    return isFinite(v) ? Math.round(v * 10) / 10 : null;
-  }
-  return null;
-}
-
 function hasWorkoutWeights(workout) {
   if (!workout || workout.type !== "reps") return false;
-  if (workout.weightEnabled) return true;
+  if (workout.weightEnabled != null) return workout.weightEnabled;
   if (workout.weight != null && workout.weight !== "") return true;
   return Array.isArray(workout.setWeights) && workout.setWeights.some((v) => v != null && v !== "");
 }
 
-
-function lastWorkoutBefore(state, workout, beforeISO) {
-  const id = workout.exerciseId;
-  const key = exerciseKey(workout.name);
-  return Object.keys(state.days || {})
-    .filter((iso) => iso < beforeISO)
-    .sort()
-    .reverse()
-    .flatMap((iso) => ((state.days[iso] && state.days[iso].workouts) || []).map((w) => ({ ...w, date: iso })))
-    .find((w) => w.type === workout.type && ((id && w.exerciseId === id) || exerciseKey(w.name) === key));
-}
-
-function workoutSummary(wk) {
-  if (wk.type === "cardio") return cardioSummary(wk) || "Кардио";
-  const sets = wk.sets || [];
-  const total = sumSets(sets);
-  const weights = sets.map((_, i) => setWeightAt(wk, i)).filter((v) => v != null);
-  const maxWeight = weights.length ? Math.max(...weights) : null;
-  const setLine = sets.length ? sets.join("-") : "—";
-  return `${setLine} · ${total} повт.${maxWeight != null ? ` · ${maxWeight} кг` : ""}`;
-}
-
-function renameExerciseInState(state, exerciseId, nextName) {
-  const ex = state.exercises.find((item) => item.id === exerciseId);
-  if (!ex) return;
-  const oldName = ex.name;
-  ex.name = nextName;
-  for (const day of Object.values(state.days || {})) {
-    for (const wk of day.workouts || []) {
-      if (wk.exerciseId === exerciseId || (!wk.exerciseId && sameName(wk.name, oldName))) {
-        wk.exerciseId = exerciseId;
-        wk.name = nextName;
-      }
-    }
-  }
-}
 
 function renderWorkouts() {
   const s = store.get();
@@ -1549,7 +1485,7 @@ function renderWorkouts() {
         const value = cardioSummary(wk);
         return `<div class="summary-row"><span>${esc(wk.name)}</span><b>${esc(value) || "Кардио"}</b></div>`;
       }
-      const sets = wk.sets || [];
+      const sets = (wk.sets || []).filter(count => count > 0);
       const total = sumSets(sets);
       return `<div class="summary-row">
         <span>${esc(wk.name)}</span>
@@ -1688,14 +1624,29 @@ function setRowHtml(wk, i, si) {
         <button class="step plus" data-wk="${i}" data-set="${si}" data-d="1" aria-label="Увеличить повторы">+</button>
       </div>
       <label class="set-weight-chip" ${weightEnabled ? "" : "hidden"}>
-          <input data-set-weight-wk="${i}" data-set-weight="${si}" type="number" step="0.5" inputmode="decimal" placeholder="—" min="0" value="${setWeight != null ? esc(setWeight) : ""}" aria-label="Вес в подходе ${si + 1}" />
+          <input data-set-weight-wk="${i}" data-set-weight="${si}" type="number" step="any" inputmode="decimal" placeholder="—" min="0" value="${setWeight != null ? esc(setWeight) : ""}" aria-label="Вес в подходе ${si + 1}" />
           <span>кг</span>
         </label>
     </div>
   </div></div>`;
 }
 
-function workoutEditorHtml(wk, i) {
+function workoutEditorHtml(wk, i, log) {
+  const hints = trainingHints(log.find(wk)?.sessions || [], currentDay);
+  const { best, last, average } = hints;
+  const lastDate = last && shortDate(last.date).slice(0, -5);
+  const summary = `<button class="entry-history" data-history="${i}">
+    <span class="entry-history-link">${pickerIcons.chart} История ${ICON.chevR}</span>
+    ${last ? `<span class="entry-bests">
+      ${best ? `<span>Максимум<b>${setLabel(best)}</b></span>` : ""}
+      <span>${lastDate}<b>${esc(sessionLabel(last))}</b></span>
+      ${average ? `<span>Средний вес<b>${cardioNumber(average)} кг</b></span>` : ""}
+    </span>` : ""}
+  </button>`;
+  return summary + workoutFields(wk, i);
+}
+
+function workoutFields(wk, i) {
   if (wk.type === "cardio") {
     const metrics = cardioMetrics(wk);
     const speed = cardioSpeed(metrics);
@@ -1715,63 +1666,78 @@ function workoutEditorHtml(wk, i) {
       <span>С весом</span>
     </button>
   </div>
+  <div class="weight-hint" hidden></div>
   <div class="set-rows"><div class="set-labels ${weightEnabled ? "with-weight" : ""}" aria-hidden="true"><span>№</span><span>Повторы</span><span data-weight-label ${weightEnabled ? "" : "hidden"}>Вес</span></div>${rows}</div>
   <button class="add-set" data-addset="${i}">${ICON.plus} Добавить подход</button>
   <div class="ex-footer"><span class="ex-total">Всего повторов <b id="total-${i}">${sumSets(wk.sets)}</b></span>${deleteWorkoutButton(wk, i)}</div>`;
 }
 
+const pickerIcons = {
+  ...ICON, esc,
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17 10 10l4 4 7-9M15 5h6v6"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m3 21 5-1L21 7l-4-4L4 16zM14 6l4 4"/></svg>',
+};
+
+function completedSets(workouts) {
+  return workouts.reduce((count, w) => count + (w.sets || []).filter(n => n > 0).length, 0);
+}
+
 function renderWorkoutDetail() {
   const s = store.get();
-  const day = getDay(s, currentDay);
-  const workouts = day.workouts || [];
-  const workoutTotal = workouts.reduce((a, wk) => a + (wk.type === "reps" ? sumSets(wk.sets) : 0), 0);
-  const menuExercise = chipMenuExerciseId ? s.exercises.find((e) => e.id === chipMenuExerciseId) : null;
-  const catalog = uniqueExercises(s.exercises);
-  const chips = frequentExercises(catalog, s.days, exerciseKey)
-    .map(ex => `<button class="chip" data-add-ex="${esc(ex.id)}" aria-label="Добавить ${esc(ex.name)}">${ICON.plus}<span>${esc(ex.name)}</span></button>`).join("");
-  const chipMenu = menuExercise ? `<div class="chip-menu"><div class="chip-menu-title">${esc(menuExercise.name)}</div>
-    <button class="chip-menu-btn primary" id="rename-ex-open">Изменить</button>
-    <button class="chip-menu-btn danger" id="delete-ex-chip">Удалить из каталога</button></div>` : "";
-
+  const workouts = getDay(s, currentDay).workouts || [];
+  const log = exerciseLog(s, exerciseLibrary);
+  const recent = quickExercises(log, workouts, currentDay, L.addDays(currentDay, -30));
+  const picks = recent.length || workouts.length ? recent :
+    ["Подтягивания", "Жим лёжа", "Приседания", "Тяга верхнего блока", "Бег"]
+      .map(name => ({ item: log.find({ name, type: name === "Бег" ? "cardio" : "reps" }) }))
+      .filter(({item}) => item && !item.sessions.length && item.source === "library");
+  const workoutTotal = workouts.reduce((a, wk) => a + sumSets(wk.sets), 0);
   const expanded = expandedWorkoutByDay.get(currentDay) ?? -1;
   const blocks = workouts.map((wk, i) => `
     <div class="ex-block${wk.type === "cardio" ? " cardio-block" : ""}" data-entry="${i}">
       ${exerciseHeader(wk, i, expanded !== i)}
-      <div class="entry-editor">${expanded === i ? workoutEditorHtml(wk, i) : ""}</div>
+      <div class="entry-editor">${expanded === i ? workoutEditorHtml(wk, i, log) : ""}</div>
     </div>`).reverse().join("");
 
   document.getElementById("workout-detail").innerHTML = `
     <header class="training-board">
       <div class="training-volume"><time datetime="${currentDay}">${weekday(currentDay)}, ${dayMonth(currentDay)}</time>
         <h1>Тренировка</h1>
-        ${workouts.length ? `<div class="board-totals"><span><b>${workouts.length}</b> упр.</span><span><b data-workout-sets>${workouts.reduce((n, w) => n + (w.sets?.length || 0), 0)}</b> подх.</span><span><b data-workout-reps>${workoutTotal}</b> повт.</span></div>` : ""}
+        <div class="board-totals">
+          <span><b>${workouts.length}</b> упр.</span>
+          <span><b data-workout-sets>${completedSets(workouts)}</b> подх.</span>
+          <span><b data-workout-reps>${workoutTotal}</b> повт.</span>
+        </div>
         <p data-active-muscles></p>
       </div>
-      <button class="board-figure" data-turn-body aria-label="Повернуть схему мышц"></button>
+      <button class="board-figure" data-turn-body aria-label="Повернуть схему мышц">
+        <span class="body-turn" aria-hidden="true"></span>
+        <svg class="turn-icon" aria-hidden="true" viewBox="0 0 32 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><path d="M7 3C4 4 2 5 2 7c0 3 6 5 14 5s14-2 14-5c0-2-2-3-5-4M13 9l3 3-3 3"/></svg>
+      </button>
     </header>
-    <div class="detail-panel exercise-picker">
-      <div class="picker-actions">
-        <button id="open-catalog" class="catalog-open"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg>Поиск упражнений</button>
-        <button id="add-custom" class="catalog-new">${ICON.plus} Создать</button>
-      </div>
-      ${chips ? `<div class="chips" role="group" aria-label="Частые упражнения">${chips}</div>` : ""}
-      ${chipMenu}
+    <div class="workout-actions">
+      <button id="open-catalog">${ICON.plus}Добавить упражнение</button>
     </div>
     ${blocks}
+    ${workouts.length ? `<button class="copy-workout" data-copy-workout>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="8" y="8" width="12" height="13" rx="3"/><path d="M15 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/></svg>
+      Скопировать для ChatGPT</button>` : ""}
+    ${picks.length ? `<section class="quick-exercises"><h2>${recent.length ? "Недавние" : "Популярные"}</h2>
+      ${picks.map(({ item, last }, i) => catalogRow(item, i, pickerIcons, last)).join("")}
+    </section>` : ""}
   `;
 
   paintDayMuscles(workouts);
-  wireWorkoutEvents();
+  wireWorkoutEvents(picks, log);
 }
 
 function addWorkoutEntry(state, exercise) {
   const day = getDay(state, currentDay);
   day.workouts ||= [];
-  const entry = { exerciseId: exercise.id, name: exercise.name, type: exercise.type, target: exercise.target || "" };
+  const entry = { exerciseId: exercise.id, name: exercise.name, type: exercise.type, target: exercise.target || "", muscleLevels: exercise.muscleLevels };
   day.workouts.push(exercise.type === "cardio" ? { ...entry, value: "" } : { ...entry, type: "reps", sets: [0] });
   expandedWorkoutByDay.set(currentDay, day.workouts.length - 1);
   saveState(state);
-  chipMenuExerciseId = null;
   renderWorkoutDetail();
   const card = screens.workouts.querySelector(".ex-block");
   animateIn(card, -15);
@@ -1779,39 +1745,109 @@ function addWorkoutEntry(state, exercise) {
   card?.querySelector(".ex-collapse")?.focus({ preventScroll: true });
 }
 
-function openExerciseForm({ name = "", exerciseId = null, settings = false, defaultKind = null } = {}) {
+function pickExercise({ exercise }) {
+  const state = store.get();
+  let selected = state.exercises.find(ex => ex.id === (exercise.id || exercise.exerciseId) && ex.type === exercise.type);
+  if (!selected) {
+    const { name, type, target, muscleLevels } = exercise;
+    selected = { name, type, target, muscleLevels, id: normalizeId(name, state.exercises), preset: false };
+    state.exercises.push(selected);
+  }
+  addWorkoutEntry(state, selected);
+}
+
+async function copyTrainingText(text, button) {
+  if (!text) return notify("Сначала запиши результат упражнения", "warn");
+  try {
+    await navigator.clipboard.writeText(text);
+    if (!button.isConnected || button.disabled) return;
+    const label = button.innerHTML;
+    button.disabled = true;
+    button.innerHTML = ICON.check + "Скопировано";
+    setTimeout(() => { button.innerHTML = label; button.disabled = false; }, 1900);
+  } catch {
+    const dialog = document.createElement("dialog");
+    dialog.className = "exercise-dialog copy-dialog";
+    dialog.innerHTML = `<header><h2>Текст для ChatGPT</h2><button class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
+      <p>Автокопирование недоступно. Выдели и скопируй текст.</p><textarea readonly aria-label="Текст для ChatGPT"></textarea>`;
+    dialog.querySelector("textarea").value = text;
+    document.body.append(dialog);
+    presentExerciseDialog(dialog);
+    dialog.querySelector("textarea").select();
+  }
+}
+
+function openHistory(item, catalog = null, inWorkout = false) {
+  const { exercise, sessions } = item;
+  const dialog = document.createElement("dialog");
+  dialog.className = "exercise-dialog history-dialog";
+  const closeStack = () => { dialog.close(); catalog?.close(); };
+  mountExerciseHistory(dialog, exercise, sessions, {
+    esc, closeIcon: ICON.x,
+    onAdd: currentTab === "workouts" && !inWorkout ? () => { closeStack(); pickExercise(item); } : null,
+    onCopy: () => copyTrainingText(exercisePrompt(exercise, sessions), dialog.querySelector(".history-copy")),
+    onEdit: currentTab === "workouts" ? () => {
+      openExerciseForm({ exerciseId: exercise.id, name: exercise.name, defaultKind: exercise.type, onSave: closeStack });
+    } : null,
+  });
+  document.body.append(dialog);
+  presentExerciseDialog(dialog);
+}
+
+function openExerciseCatalog() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "exercise-dialog movement-catalog";
+  const log = exerciseLog(store.get(), exerciseLibrary);
+  mountCatalog(dialog, log.items, {
+    icons: pickerIcons,
+    onPick: item => { dialog.close(); pickExercise(item); },
+    onDetails: item => openHistory(item, dialog),
+    onCreate: (name, defaultKind) => openExerciseForm({ name, defaultKind, onSave: () => dialog.close() }),
+  });
+  document.body.append(dialog);
+  presentExerciseDialog(dialog);
+}
+
+function openExerciseForm({ name = "", exerciseId = null, settings = false, defaultKind = null, onSave } = {}) {
   const existing = exerciseId && store.get().exercises.find(ex => ex.id === exerciseId);
   const dialog = document.createElement("dialog");
   dialog.className = "exercise-form-dialog";
   dialog.setAttribute("aria-labelledby", "exercise-form-title");
-  const title = existing ? "Изменить упражнение" : "Новое упражнение";
+  const title = existing ? "Изменить упражнение" : "Своё упражнение";
   dialog.innerHTML = `<form class="exercise-form">
     <header><h2 id="exercise-form-title">${title}</h2><button type="button" class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
     <label class="glass-label" for="exercise-name">Название</label>
-    <input class="glass-input" id="exercise-name" autofocus required maxlength="100" autocomplete="off" placeholder="Например, жим гантелей" value="${esc(existing?.name || name)}">
+    <input class="glass-input" id="exercise-name" required maxlength="100" autocomplete="off" placeholder="Например, жим гантелей" value="${esc(existing?.name || name)}">
     <button class="reuse-exercise" type="button" hidden>Добавить из каталога</button>
     <fieldset class="exercise-kind"><legend>Тип тренировки</legend>
       <label><input type="radio" name="kind" value="reps"><span>Силовая</span></label>
       <label><input type="radio" name="kind" value="cardio"><span>Кардио</span></label>
     </fieldset>
-    <label class="glass-label" for="exercise-target">Группа мышц</label>
-    <div class="glass-select"><select class="glass-input" id="exercise-target"><option value="">По названию</option>
-      ${Object.entries(targetOptions).map(([key, [label]]) => `<option value="${key}">${label}</option>`).join("")}
-    </select></div>
-    <button class="form-submit" type="submit">${existing ? "Сохранить" : settings ? "Создать упражнение" : "Добавить в тренировку"}</button>
+    <div class="muscle-editor"></div>
+    ${existing && !settings ? '<button class="remove-from-catalog" type="button">Убрать из моих упражнений</button>' : ""}
+    <button class="form-submit" type="submit">${existing ? "Сохранить" : settings ? "Сохранить упражнение" : "Добавить в тренировку"}</button>
   </form>`;
   document.body.append(dialog);
   const form = dialog.querySelector("form");
   const input = form.querySelector("#exercise-name");
-  const target = form.querySelector("select");
-  target.value = existing?.target || "";
   form.elements.kind.value = existing?.type || defaultKind || (muscleProfile({name}).group === "Кардио" ? "cardio" : "reps");
+  const applyMuscles = mountMuscles(form, existing);
+  const remove = form.querySelector(".remove-from-catalog");
+  if (remove) remove.onclick = () => {
+    if (!confirm("Убрать упражнение из личного списка? История сохранится.")) return;
+    const state = store.get();
+    state.exercises = state.exercises.filter(ex => ex.id !== exerciseId);
+    saveState(state);
+    dialog.close();
+    onSave?.();
+    renderWorkoutDetail();
+  };
   const reuse = form.querySelector(".reuse-exercise");
   const catalog = store.get().exercises;
   reuse.onclick = () => {
     const state = store.get();
     const match = state.exercises.find(ex => sameName(ex.name, input.value));
-    if (match) { dialog.close(); addWorkoutEntry(state, match); }
+    if (match) { dialog.close(); onSave?.(); addWorkoutEntry(state, match); }
   };
   let kindChosen = !!existing || !!defaultKind;
   form.querySelector("fieldset").onchange = () => { kindChosen = true; };
@@ -1830,30 +1866,35 @@ function openExerciseForm({ name = "", exerciseId = null, settings = false, defa
       input.setCustomValidity("Такое упражнение уже есть в каталоге."); input.reportValidity(); return;
     }
     let exercise = state.exercises.find(ex => ex.id === exerciseId);
-    if (exercise) renameExerciseInState(state, exercise.id, clean);
-    else {
+    if (!exercise) {
       exercise = { id: normalizeId(clean, state.exercises), name: clean, preset: false };
       state.exercises.push(exercise);
     }
+    const before = existing && exerciseLog(state);
+    const original = existing && before.find(exercise);
+    exercise.name = clean;
     exercise.type = form.elements.kind.value;
-    exercise.target = target.value;
-    // Apply the explicit muscle correction to history, keeping each logged entry's type and results.
-    if (existing && existing.target !== exercise.target) {
+    applyMuscles(exercise);
+    // Keep saved results and historical training types intact, including older name-only entries.
+    if (existing) {
       for (const day of Object.values(state.days)) {
         for (const entry of day.workouts || []) {
-          if (entry.exerciseId === exercise.id) entry.target = exercise.target;
+          if (entry.exerciseId !== exercise.id && (entry.exerciseId || before.find(entry) !== original)) continue;
+          entry.exerciseId = exercise.id;
+          entry.name = clean;
+          entry.target = exercise.target || "";
+          entry.muscleLevels = exercise.muscleLevels;
         }
       }
     }
     dialog.close();
+    onSave?.();
     if (!settings && !existing) { addWorkoutEntry(state, exercise); return; }
     saveState(state);
-    chipMenuExerciseId = null;
     if (settings) renderSettings();
     else renderWorkoutDetail();
   };
   presentExerciseDialog(dialog);
-  input.focus({ preventScroll: true });
 }
 
 function dismissExerciseDialog(dialog) {
@@ -1887,96 +1928,19 @@ function presentExerciseDialog(dialog) {
   dialog.showModal();
 }
 
-function openExerciseCatalog() {
-  const dialog = document.createElement("dialog");
-  dialog.className = "exercise-dialog";
-  const title = "Упражнения";
-  let kind = "all";
-  dialog.setAttribute("aria-label", title);
-  dialog.innerHTML = `<header><h2 tabindex="-1" autofocus>${title}</h2><button class="create-exercise" data-create aria-label="Создать упражнение">${ICON.plus} Создать</button><button class="dialog-close" aria-label="Закрыть">${ICON.x}</button></header>
-    <form class="exercise-search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" autocomplete="off" maxlength="100" aria-label="Название упражнения" placeholder="Поиск по названию или мышце"></form>
-    <div class="catalog-filters" role="group" aria-label="Тип упражнений">${[["all","Все"],["reps","Силовые"],["cardio","Кардио"]].map(([key,label]) => `<button type="button" data-filter="${key}" aria-pressed="${key === kind}">${label}</button>`).join("")}</div>
-    <div class="catalog-results"></div>`;
-  document.body.append(dialog);
-  const field = dialog.querySelector("input");
-  const results = dialog.querySelector(".catalog-results");
-  const catalog = uniqueExercises(store.get().exercises).sort((a, b) => a.name.localeCompare(b.name, "ru"));
-  const draw = () => {
-    const query = field.value.trim();
-    const searchKey = exerciseKey(query);
-    const grouped = new Map();
-    for (const exercise of catalog) {
-      if (kind !== "all" && (exercise.type || "reps") !== kind) continue;
-      const { group } = muscleProfile(exercise);
-      if (searchKey && !exerciseSearchTerms(exercise).some(term => exerciseKey(term).includes(searchKey))) continue;
-      if (!grouped.has(group)) grouped.set(group, []);
-      grouped.get(group).push(exercise);
-    }
-    const sections = [...grouped].sort(([a], [b]) => a.localeCompare(b, "ru")).map(([group, exercises]) =>
-      `<section class="catalog-group"><h3>${esc(group)}<small>${exercises.length}</small></h3>${exercises.map(ex => `<div class="catalog-row">
-        <button data-pick="${esc(ex.id)}"><span>${esc(ex.name)}</span>${ICON.plus}</button>
-        <button data-manage="${esc(ex.id)}" aria-label="Настроить ${esc(ex.name)}">•••</button>
-      </div>`).join("")}</section>`).join("");
-    results.innerHTML = sections || `<p class="catalog-empty">${query ? "По запросу ничего не найдено" : "В этой группе пока нет упражнений"}</p>`;
-    results.scrollTop = 0;
-  };
-  const createFromSearch = () => {
-    dialog.close();
-    openExerciseForm({ name: field.value.trim(), defaultKind: kind === "all" ? null : kind });
-  };
-  const choose = id => {
-    const state = store.get();
-    const exercise = state.exercises.find(ex => ex.id === id);
-    if (!exercise) return;
-    dialog.close();
-    addWorkoutEntry(state, exercise);
-  };
-  results.onclick = event => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    if (button.dataset.pick) choose(button.dataset.pick);
-    if (button.dataset.manage) {
-      dialog.close();
-      chipMenuExerciseId = button.dataset.manage;
-      renderWorkoutDetail();
-      document.getElementById("rename-ex-open")?.focus();
-    }
-  };
-  dialog.querySelector("form").onsubmit = event => {
-    event.preventDefault();
-    const query = field.value.trim();
-    if (!query) return;
-    const matches = results.querySelectorAll("[data-pick]");
-    const exact = catalog.find(ex => sameName(ex.name, query));
-    if (exact) choose(exact.id);
-    else if (matches.length === 1) choose(matches[0].dataset.pick);
-    else if (!matches.length) createFromSearch();
-  };
-  dialog.querySelector("[data-create]").onclick = createFromSearch;
-  dialog.querySelector(".catalog-filters").onclick = event => {
-    const button = event.target.closest("[data-filter]");
-    if (!button || button.dataset.filter === kind) return;
-    kind = button.dataset.filter;
-    dialog.querySelectorAll("[data-filter]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
-    draw();
-  };
-  field.oninput = draw;
-  draw();
-  presentExerciseDialog(dialog);
-}
-
 function paintDayMuscles(workouts) {
   const profile = dayMuscles(workouts);
   const figure = screens.workouts.querySelector("[data-turn-body]");
   const rearGroups = ["upper-back", "lower-back", "gluteal", "hamstring", "triceps"];
   const onlyRear = profile.primary.size > 0 && [...profile.primary].every(key => rearGroups.includes(key));
   const bodySide = preferredBodySide || (onlyRear ? "back" : "front");
-  const layers = [bodySide, profile.muscles.join(","), [...profile.primary].join(",")].join("|");
+  const layers = JSON.stringify(profile.levels);
   if (figure.dataset.layers !== layers) {
-    figure.dataset.side = bodySide;
     figure.dataset.layers = layers;
-    figure.innerHTML = dayFigure(profile, bodySide) + `<span aria-hidden="true">↻</span>`;
+    figure.querySelector(".body-turn").innerHTML = ["front", "back"]
+      .map(side => `<span class="body-face">${dayFigure(profile, side)}</span>`).join("");
   }
+  figure.dataset.side = bodySide;
   figure.setAttribute("aria-label", bodySide === "front" ? "Показать мышцы сзади" : "Показать мышцы спереди");
   screens.workouts.querySelector("[data-active-muscles]").textContent = profile.groups.join(" · ");
 }
@@ -1991,41 +1955,22 @@ function refreshWorkoutSummary(state, index) {
   if (total) total.textContent = sumSets(workout.sets);
   const reps = workouts.reduce((sum, w) => sum + (w.type === "reps" ? sumSets(w.sets) : 0), 0);
   screens.workouts.querySelector("[data-workout-reps]").textContent = reps;
-  screens.workouts.querySelector("[data-workout-sets]").textContent = workouts.reduce((n, wk) => n + (wk.sets?.length || 0), 0);
+  screens.workouts.querySelector("[data-workout-sets]").textContent = completedSets(workouts);
 }
 
-function wireWorkoutEvents() {
+function wireWorkoutEvents(picks, log) {
   screens.workouts.querySelector("[data-turn-body]").onclick = event => {
     preferredBodySide = event.currentTarget.dataset.side === "front" ? "back" : "front";
     paintDayMuscles(getDay(store.get(), currentDay).workouts || []);
-    animateIn(event.currentTarget.querySelector("svg"), 3);
   };
-  document.querySelectorAll("[data-add-ex]").forEach((b) => {
-    let pressTimer = null;
-    const openMenu = (e) => {
-      if (e) e.preventDefault();
-      b.dataset.longPress = "1";
-      chipMenuExerciseId = b.dataset.addEx;
-      renderWorkoutDetail();
-    };
-    b.addEventListener("pointerdown", () => {
-      b.dataset.longPress = "";
-      pressTimer = setTimeout(openMenu, 520);
-    });
-    b.addEventListener("pointerup", () => clearTimeout(pressTimer));
-    b.addEventListener("pointercancel", () => clearTimeout(pressTimer));
-    b.addEventListener("pointerleave", () => clearTimeout(pressTimer));
-    b.addEventListener("contextmenu", openMenu);
-    b.addEventListener("click", () => {
-      if (b.dataset.longPress === "1") {
-        b.dataset.longPress = "";
-        return;
-      }
-      const s = store.get();
-      const ex = s.exercises.find((e) => e.id === b.dataset.addEx);
-      if (ex) addWorkoutEntry(s, ex);
-    });
+  screens.workouts.querySelectorAll("[data-pick]").forEach(button => {
+    button.onclick = () => pickExercise(picks[+button.dataset.pick].item);
   });
+  screens.workouts.querySelectorAll("[data-details]").forEach(button => {
+    button.onclick = () => openHistory(picks[+button.dataset.details].item);
+  });
+  const copy = screens.workouts.querySelector("[data-copy-workout]");
+  if (copy) copy.onclick = () => copyTrainingText(workoutPrompt(currentDay, promptEntries(store.get(), currentDay)), copy);
 
   screens.workouts.querySelectorAll("[data-toggle-wk]").forEach(button => {
     button.onclick = () => {
@@ -2038,23 +1983,10 @@ function wireWorkoutEvents() {
     };
   });
 
-  const editButton = document.getElementById("rename-ex-open");
-  if (editButton) editButton.onclick = () => openExerciseForm({ exerciseId: chipMenuExerciseId });
-  const deleteChip = document.getElementById("delete-ex-chip");
-  if (deleteChip) deleteChip.addEventListener("click", () => {
-    if (!chipMenuExerciseId) return;
-    const st = store.get();
-    st.exercises = st.exercises.filter((e) => e.id !== chipMenuExerciseId);
-    saveState(st);
-    chipMenuExerciseId = null;
-    renderWorkoutDetail();
-  });
-
   document.getElementById("open-catalog").onclick = () => openExerciseCatalog();
-  document.getElementById("add-custom").onclick = () => openExerciseForm();
 
   const editor = screens.workouts.querySelector(".entry-editor:not(:empty)");
-  if (editor) bindWorkoutEditor(editor);
+  if (editor) bindWorkoutEditor(editor, log);
 }
 
 function setEditorOpen(index, open) {
@@ -2067,9 +1999,11 @@ function setEditorOpen(index, open) {
   button.setAttribute("aria-expanded", String(open));
   button.querySelector(".ex-caret").classList.toggle("open", open);
   if (open) {
-    const wk = getDay(store.get(), currentDay).workouts[index];
-    editor.innerHTML = workoutEditorHtml(wk, index);
-    bindWorkoutEditor(editor);
+    const state = store.get();
+    const wk = getDay(state, currentDay).workouts[index];
+    const log = exerciseLog(state);
+    editor.innerHTML = workoutEditorHtml(wk, index, log);
+    bindWorkoutEditor(editor, log);
   } else {
     editor.replaceChildren();
   }
@@ -2079,7 +2013,36 @@ function setEditorOpen(index, open) {
   }
 }
 
-function bindWorkoutEditor(editor) {
+function updateWeightHint(editor, workout, plan) {
+  const hint = editor.querySelector(".weight-hint");
+  if (!hint) return;
+  const i = workout.sets.length - 1;
+  const next = plan[i];
+  hint.hidden = !hasWorkoutWeights(workout) || !!workout.sets[i] || i >= plan.length || next !== setWeightAt(workout, i);
+  if (!hint.hidden) {
+    hint.textContent = i === 0 && (next || 0) < Math.max(...plan)
+      ? (next ? "Разминка · " + cardioNumber(next) + " кг" : "Разминка без веса")
+      : "Вес из прошлой тренировки";
+  }
+}
+
+function bindWorkoutEditor(editor, log) {
+  const history = editor.querySelector("[data-history]");
+  const index = +history.dataset.history;
+  history.onclick = () => {
+    const state = store.get();
+    const workout = getDay(state, currentDay).workouts[index];
+    const record = exerciseLog(state).find(workout);
+    openHistory(record || { exercise: workout, sessions: [] }, null, true);
+  };
+  const entry = getDay(store.get(), currentDay).workouts[index];
+  const plan = trainingHints(log.find(entry)?.sessions || [], currentDay).plan;
+  updateWeightHint(editor, entry, plan);
+  const hint = editor.querySelector(".weight-hint");
+  editor.oninput = () => { if (hint) hint.hidden = true; };
+  editor.onclick = event => {
+    if (hint && event.target.closest(".step,[data-delset]")) hint.hidden = true;
+  };
   editor.querySelectorAll("[data-toggle-weight]").forEach((b) =>
     b.addEventListener("click", () => {
       const s = store.get();
@@ -2087,10 +2050,15 @@ function bindWorkoutEditor(editor) {
       if (!workout) return;
       const next = !hasWorkoutWeights(workout);
       workout.weightEnabled = next;
-      if (next && !Array.isArray(workout.setWeights)) workout.setWeights = [];
-      if (!next) {
-        workout.setWeights = [];
-        delete workout.weight;
+      if (next) {
+        workout.setWeights ||= [];
+        // Never attach a suggested weight to an already completed set.
+        for (const [i, reps] of workout.sets.entries()) {
+          if (!reps && setWeightAt(workout, i) == null && plan[i] != null) workout.setWeights[i] = plan[i];
+        }
+        for (const field of editor.querySelectorAll("[data-set-weight]")) {
+          field.value = setWeightAt(workout, +field.dataset.setWeight) ?? "";
+        }
       }
       saveState(s);
       const card = b.closest("[data-entry]");
@@ -2098,7 +2066,7 @@ function bindWorkoutEditor(editor) {
       b.setAttribute("aria-checked", String(next));
       for (const field of card.querySelectorAll(".set-weight-chip,[data-weight-label]")) field.hidden = !next;
       for (const row of card.querySelectorAll(".set-main,.set-labels")) row.classList.toggle("with-weight", next);
-      if (!next) for (const input of card.querySelectorAll("[data-set-weight]")) input.value = "";
+      updateWeightHint(editor, workout, plan);
       refreshWorkoutSummary(s, +b.dataset.toggleWeight);
     })
   );
@@ -2108,11 +2076,13 @@ function bindWorkoutEditor(editor) {
       const s = store.get();
       const workout = getDay(s, currentDay).workouts[+b.dataset.addset];
       const sets = workout.sets;
-      sets.push(sets.length ? sets[sets.length - 1] : 0); // копируем прошлый подход
+      sets.push(0);
       if (hasWorkoutWeights(workout)) {
         if (!Array.isArray(workout.setWeights)) workout.setWeights = [];
         const prev = setWeightAt(workout, sets.length - 2);
-        workout.setWeights[sets.length - 1] = prev;
+        const i = sets.length - 1;
+        workout.setWeights[i] = nextSetWeight(plan, i, prev);
+        updateWeightHint(editor, workout, plan);
       }
       saveState(s);
       const rows = b.closest("[data-entry]").querySelector(".set-rows");
@@ -2202,11 +2172,15 @@ function bindSetRow(row) {
       const setIndex = +inp.dataset.setWeight;
       const raw = inp.value.trim().replace(",", ".");
       if (!Array.isArray(workout.setWeights)) workout.setWeights = [];
-      if (!raw) delete workout.setWeights[setIndex];
+      if (workout.weight != null) {
+        workout.setWeights = workout.sets.map((_, i) => setWeightAt(workout, i));
+        delete workout.weight;
+      }
+      if (!raw) workout.setWeights[setIndex] = null;
       else {
         const weight = parseFloat(raw);
         if (!isFinite(weight) || weight < 0) { inp.value = setWeightAt(workout, setIndex) ?? ""; return; }
-        workout.setWeights[setIndex] = Math.round(weight * 10) / 10;
+        workout.setWeights[setIndex] = weight;
         inp.value = weight;
       }
       saveState(s);
@@ -2738,7 +2712,7 @@ function exercisePoints(days, exerciseKeyValue, dates) {
       (w) => w.type === "reps" && exerciseKey(w.name) === exerciseKeyValue
     );
     const value = workouts.reduce((a, w) => a + sumSets(w.sets), 0);
-    const sets = workouts.reduce((a, w) => a + ((w.sets && w.sets.length) || 0), 0);
+    const sets = completedSets(workouts);
     return {
       date,
       label: chartPointLabel(date, dates),
@@ -2755,7 +2729,7 @@ function periodExercises(days, dates) {
       const key = exerciseKey(workout.name);
       if (!key) continue;
       const id = `${workout.type}:${key}`;
-      if (!groups.has(id)) groups.set(id, { key, name: cleanExerciseName(workout.name), type: workout.type, target: workout.target, sessions: [], weightedSets: [] });
+      if (!groups.has(id)) groups.set(id, { key, name: cleanExerciseName(workout.name), type: workout.type, target: workout.target, muscleLevels: workout.muscleLevels, sessions: [], weightedSets: [] });
       if (workout.type === "reps") groups.get(id).weightedSets.push(...weightedSets(workout));
       if (workout.type === "cardio" && cardioSummary(workout)) {
         groups.get(id).sessions.push({ date, value: cardioSummary(workout), metrics: cardioMetrics(workout) });
@@ -2884,25 +2858,6 @@ function recentExercises(days, dates) {
     }
   }
   return [...latest.values()];
-}
-
-function recentChart({ workout }, days, dates) {
-  const key = exerciseKey(workout.name);
-  const series = dates.flatMap(iso => (days[iso]?.workouts || []).filter(w =>
-    w.type === workout.type && exerciseKey(w.name) === key).map(w => ({ w, iso })));
-  let graph;
-  let title;
-  if (workout.type === "cardio") {
-    const metric = series.some(({w}) => cardioMetrics(w).distance) ? "distance" : "minutes";
-    title = metric === "distance" ? "Дистанция, км" : "Время, мин";
-    const points = series.map(({w, iso}) => ({ label: dayMonth(iso).split(" ")[0], value: cardioMetrics(w)[metric] })).filter(p => p.value);
-    graph = Charts.lineChart(points);
-  } else {
-    const weighted = series.flatMap(({w}) => weightedSets(w));
-    title = weighted.length ? "Вес и повторы" : "Повторы по дням";
-    graph = weighted.length ? Charts.loadChart(weighted) : Charts.barChart(exercisePoints(days, key, dates));
-  }
-  return `<header><div><h3>${esc(workout.name)}</h3><p>${title} за период</p></div></header>${graph}`;
 }
 
 function renderStats() {
@@ -3049,8 +3004,8 @@ function renderStats() {
       </div>
     </section>
     ${recent.length ? `<section class="recent-stats"><h2>Последние упражнения</h2>
-      <div class="recent-list">${recent.map(({date, workout}, i) => `<button data-recent="${i}" aria-pressed="${!i}" aria-controls="recent-chart"><time datetime="${date}">${dayMonth(date)}</time><span><b>${esc(workout.name)}</b><small>${esc(cardSummary(workout))}</small></span>${ICON.chevR}</button>`).join("")}</div>
-      <div class="recent-chart" id="recent-chart">${recentChart(recent[0], s.days, dates)}</div></section>` : ""}
+      <div class="recent-list">${recent.map(({date, workout}, i) => `<button data-recent="${i}" aria-label="История · ${esc(workout.name)}"><time datetime="${date}">${dayMonth(date)}</time><span><b>${esc(workout.name)}</b><small>${esc(cardSummary(workout))}</small></span>${ICON.chevR}</button>`).join("")}</div>
+      </section>` : ""}
     ${cardioSessions.length ? `<section class="card cardio-period"><h2>Кардио</h2><div class="stat-tiles">
       ${statTile("Дистанция", distance ? cardioNumber(distance) : "—", "км")}
       ${statTile("Время", minutes ? cardioNumber(minutes) : "—", "мин")}
@@ -3076,10 +3031,8 @@ function renderStats() {
   `;
   screens.stats.querySelectorAll("[data-recent]").forEach(button => {
     button.onclick = () => {
-      const graph = document.getElementById("recent-chart");
-      for (const item of screens.stats.querySelectorAll("[data-recent]")) item.setAttribute("aria-pressed", String(item === button));
-      graph.innerHTML = recentChart(recent[Number(button.dataset.recent)], s.days, dates);
-      animateIn(graph, 5);
+      const { workout } = recent[Number(button.dataset.recent)];
+      openHistory(exerciseLog(s).find(workout));
     };
   });
   wireProgressTabs();
