@@ -163,17 +163,18 @@ test("POST /backup доступен только legacy token", async () => {
 });
 
 async function createRoom(base, overrides = {}) {
+  const startDate = overrides.startDate ?? todayISO();
   const res = await fetch(`${base}/rooms`, {
     method: "POST",
     headers: { ...authH, "Content-Type": "application/json" },
     body: JSON.stringify({
       name: "Winter Arc",
       durationDays: 90,
-      startDate: "2026-07-02",
+      startDate,
       strict: false,
       rules: ["Тренировка каждый день"],
       participantName: "Артём",
-      checks: { "2026-07-02": true },
+      checks: { [startDate]: true },
       ...overrides,
     }),
   });
@@ -185,11 +186,12 @@ test("POST /rooms требует токен и создаёт комнату б�
     const noAuth = await fetch(`${base}/rooms`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "X", durationDays: 7, startDate: "2026-07-02" }),
+      body: JSON.stringify({ name: "X", durationDays: 7, startDate: todayISO() }),
     });
     assert.equal(noAuth.status, 401);
 
-    const { res, body } = await createRoom(base);
+    const startDate = addDays(todayISO(), -1);
+    const { res, body } = await createRoom(base, { startDate });
     assert.equal(res.status, 200);
     assert.match(body.code, /^[A-Z0-9]{8}$/);
     assert.match(body.participantId, /^p_/);
@@ -202,7 +204,22 @@ test("POST /rooms требует токен и создаёт комнату б�
     const publicBody = await get.json();
     assert.equal(publicBody.room.name, "Winter Arc");
     assert.equal(publicBody.room.participants[body.participantId].secret, undefined);
-    assert.equal(publicBody.room.participants[body.participantId].checks["2026-07-02"], true);
+    assert.equal(publicBody.room.participants[body.participantId].checks[startDate], true);
+  });
+});
+
+test("GET /rooms/:code хранит комнату ещё 60 дней после челленджа", async () => {
+  await withServer(async (base) => {
+    const today = todayISO();
+    const durationDays = 90;
+    for (const [daysAfter, expected] of [[59, 200], [61, 404]]) {
+      const startDate = addDays(today, -durationDays - daysAfter);
+      const { res, body } = await createRoom(base, { startDate, durationDays });
+      assert.equal(res.status, 200);
+      const get = await fetch(`${base}/rooms/${body.code}`);
+      assert.equal(get.status, expected);
+      if (expected === 404) assert.deepEqual(await get.json(), { error: "room not found" });
+    }
   });
 });
 
@@ -271,7 +288,7 @@ test("POST /rooms/:code/join возвращает 409 при переполне�
 test("POST /rooms/:code/checkin проверяет секрет и дату", async () => {
   await withServer(async (base) => {
     const today = todayISO();
-    const { body: created } = await createRoom(base, { startDate: today, durationDays: 30 });
+    const { body: created } = await createRoom(base, { startDate: today, durationDays: 30, checks: {} });
     const badSecret = await fetch(`${base}/rooms/${created.code}/checkin`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

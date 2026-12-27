@@ -1,6 +1,6 @@
 import { injectLiquidGlassFilter } from "./vendor/liquid-glass/core.js";
 import { createStore } from "./storage.js";
-import * as L from "./logic.js?v=20261220-02";
+import * as L from "./logic.js?v=20261227-02";
 import * as Charts from "./charts.js?v=20261127-05";
 import * as Sync from "./sync.js";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
@@ -8,11 +8,11 @@ import { createProgressMap } from "./progress-map.js?v=20261220-02";
 
 import { exerciseCategory, exerciseLibrary, dayFigure, dayMuscles, muscleProfile } from "./exercise-catalog.js?v=20261227-01";
 import { hasTraining, exerciseKey, exerciseLog, quickExercises, trainingHints, nextSetWeight, setWeightAt, promptEntries } from "./exercise-log.js?v=20261227-01";
-import { catalogRow, mountCatalog, mountMuscles, sessionLabel, setLabel } from "./exercise-picker.js?v=20261227-01";
+import { catalogRow, rankedGroups, mountCatalog, mountMuscles, sessionLabel, setLabel } from "./exercise-picker.js?v=20261227-02";
 import { mountExerciseHistory } from "./exercise-history-view.js?v=20261227-01";
 import { workoutPrompt, exercisePrompt } from "./workout-prompt.js?v=20261226-01";
 import { cardioMetrics, cardioNumber, cardioSpeed, cardioSummary } from "./cardio.js";
-import { installDayPager } from "./day-pager.js?v=20261227-01";
+import { installDayPager } from "./day-pager.js?v=20261227-02";
 import { glassTabs } from "./glass-tabs.js";
 import {
   applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
@@ -42,7 +42,7 @@ function withDetectedSyncConfig(cfg) {
 
 let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261227-01";
+const APP_VERSION = "20261227-02";
 const showNutrition = false;
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
@@ -419,12 +419,11 @@ function challengeDayProgress(challenge, refISO = todayISO()) {
   return Math.max(1, Math.min(duration, raw));
 }
 
-function activeChallenges(state, refISO = todayISO()) {
-  return ensureChallenges(state).filter((ch) => challengeDisplayStatus(ch, refISO) === "active");
-}
-
-function primaryChallenge(state, refISO = todayISO()) {
-  return activeChallenges(state, refISO)[0] || null;
+function journalChallenges(state, date) {
+  return ensureChallenges(state).filter(ch =>
+    (ch.startDate || ch.anchorDate) <= date && date <= L.challengeEndDate(ch) &&
+    challengeDisplayStatus(ch, date) === "active"
+  );
 }
 
 function challengePercent(challenge, refISO = todayISO()) {
@@ -480,22 +479,21 @@ function templateToChallenge(template, values = {}) {
   };
 }
 
-function challengeCardHtml(challenge, { compact = false } = {}) {
-  const today = todayISO();
+function challengeCardHtml(challenge, { compact = false, date = todayISO() } = {}) {
   const duration = Number(challenge.durationDays || 1) || 1;
-  const done = L.challengeCompletedCount(challenge);
-  const streak = L.challengeStreak(challenge, today);
-  const status = challengeDisplayStatus(challenge, today);
-  const checked = challenge.checks && challenge.checks[today] === true;
+  const done = L.challengeCompletedCount(challenge, date);
+  const streak = L.challengeStreak(challenge, date);
+  const status = challengeDisplayStatus(challenge, date);
+  const checked = challenge.checks && challenge.checks[date] === true;
   const statusText = status === "done" ? "завершён" : status === "failed" ? "провален" : status === "stopped" ? "остановлен" : `${done}/${duration}`;
-  return `<article class="challenge-card ${compact ? "compact" : ""} accent-${challengeAccent(challenge)}" data-open-challenge="${esc(challenge.id)}" style="--challenge-progress:${challengePercent(challenge, today)}deg">
-    <div class="challenge-ring"><span>${challengeDayProgress(challenge, today)}</span></div>
+  return `<article class="challenge-card ${compact ? "compact" : ""} accent-${challengeAccent(challenge)}" data-open-challenge="${esc(challenge.id)}" style="--challenge-progress:${challengePercent(challenge, date)}deg">
+    <div class="challenge-ring"><span>${challengeDayProgress(challenge, date)}</span></div>
     <div class="challenge-card-main">
       <div class="challenge-title">${esc(challenge.name)}</div>
-      <div class="challenge-meta">День ${challengeDayProgress(challenge, today)} из ${duration} · стрик ${streak}</div>
+      <div class="challenge-meta">День ${challengeDayProgress(challenge, date)} из ${duration} · стрик ${streak}</div>
       <div class="challenge-status">${esc(statusText)}</div>
     </div>
-    ${status === "active" ? `<button class="challenge-check ${checked ? "done" : ""}" data-challenge-check="${esc(challenge.id)}" aria-label="Отметить сегодня">${ICON.check}</button>` : ""}
+    ${date === todayISO() && status === "active" ? `<button class="challenge-check ${checked ? "done" : ""}" data-challenge-check="${esc(challenge.id)}" aria-label="Отметить сегодня">${ICON.check}</button>` : ""}
   </article>`;
 }
 
@@ -551,6 +549,10 @@ document
   .querySelectorAll(".tab")
   .forEach((t) => t.addEventListener("click", () => {
     if (t.dataset.tab === "today") {
+      if (currentTab === "today" && screens.today.querySelector(".day-switch")) {
+        currentDay = todayISO();
+        calendarOpen = false;
+      }
       todayRoute = "main";
       addingMeal = null;
       selectedFood = null;
@@ -565,6 +567,17 @@ document
   }));
 
 // ---------- Экран «Сегодня» ----------
+function todayButton() {
+  return `<button type="button" class="return-today" data-go-today>Сегодня</button>`;
+}
+
+function goToToday() {
+  currentDay = todayISO();
+  calendarOpen = false;
+  renderToday();
+  window.scrollTo(0, 0);
+}
+
 function dayParts(s, date) {
   const today = todayISO();
   let big, sub;
@@ -579,39 +592,42 @@ function dayParts(s, date) {
     <i class="date-indicator" aria-hidden="true" style="--column:${selected}"></i>
     ${dates.map((iso, index) => {
       const trained = hasTraining(s.days[iso]);
-      return `<button type="button" data-weekday="${iso}" aria-label="${weekday(iso)}, ${dayMonth(iso)}${trained ? ", была тренировка" : ""}" aria-pressed="${iso === date}">
+      return `<button type="button" data-weekday="${iso}" ${iso === today ? 'aria-current="date"' : ""} aria-label="${weekday(iso)}, ${dayMonth(iso)}${trained ? ", была тренировка" : ""}" aria-pressed="${iso === date}">
         <span>${["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][index]}</span><b>${L.parseISO(iso).getDate()}</b>
         ${trained ? ICON.arm : ""}
       </button>`;
     }).join("")}</div>`;
   return {
     title: `<div><div class="big">${big}</div><div class="sub">${sub}</div></div>`,
-    date: `<span>${dayMonth(date)}</span>`,
+    date: `<div class="date-actions">
+      <button class="calendar-open-btn" id="open-calendar" aria-label="Открыть календарь">${dayMonth(date)}</button>
+      ${date !== today ? todayButton() : ""}
+    </div>`,
     week, journal: journalHtml(s, date, today),
   };
 }
 
 function journalHtml(s, date, today) {
-  const mainChallenge = primaryChallenge(s, today);
-  const otherChallenges = activeChallenges(s, today).filter((ch) => ch.id !== (mainChallenge && mainChallenge.id));
+  const [mainChallenge, ...otherChallenges] = journalChallenges(s, date);
   const challengePhoto = challengePhotoIndex();
   const counters = Array.isArray(s.settings.counters) ? s.settings.counters : [];
   const customChallengeBg = mainChallenge && mainChallenge.photoUrl ? `background-image:url("${esc(mainChallenge.photoUrl)}")` : "";
   const counterCards = counters
     .map((c, i) => {
       const tone = c.tone || (i % 2 ? "spray" : "alco");
-      const days = L.daysSince(c.startDate, today);
+      const days = L.daysSince(c.startDate, date);
+      const unit = pluralRu(days, "день", "дня", "дней");
       return `<div class="counter ${esc(tone)}">
         <div class="c-label">${esc(c.name)}</div>
         <div class="c-big">${days}</div>
-        <div class="c-sub">дней · с ${shortDate(c.startDate)}</div>
+        <div class="c-sub">${unit} · ${date > today ? "прогноз" : "с " + shortDate(c.startDate)}</div>
       </div>`;
     })
     .join("");
 
   const w = s.settings.weighIn;
-  const isWeigh = L.isWeighInDay(w, today);
-  const nextW = L.nextWeighInDate(w, today);
+  const isWeigh = L.isWeighInDay(w, date);
+  const nextW = L.nextWeighInDate(w, date);
   const lastW = L.lastWeighInValue(s.weighIns, date);
 
   return `<div class="journal-page">
@@ -619,23 +635,23 @@ function journalHtml(s, date, today) {
     <div id="today-habits">${habitsHtml(s, date)}</div>
     <div class="support-heading">Дневник</div>
     <div class="counters">
-      ${mainChallenge ? `<div class="counter hero challenge-photo-${challengePhoto}" data-open-challenge="${esc(mainChallenge.id)}" style="--challenge-progress: ${challengePercent(mainChallenge, today)}deg; ${customChallengeBg}">
+      ${mainChallenge ? `<div class="counter hero challenge-photo-${challengePhoto}" data-open-challenge="${esc(mainChallenge.id)}" style="--challenge-progress: ${challengePercent(mainChallenge, date)}deg; ${customChallengeBg}">
         <div class="c-label">${esc(mainChallenge.name)}</div>
-        <div class="c-row"><div class="c-big">${challengeDayProgress(mainChallenge, today)}</div><div class="c-pill">из ${mainChallenge.durationDays}</div></div>
-        <div class="c-sub">${L.challengeCompletedCount(mainChallenge)} выполнено · стрик ${L.challengeStreak(mainChallenge, today)}</div>
+        <div class="c-row"><div class="c-big">${challengeDayProgress(mainChallenge, date)}</div><div class="c-pill">из ${mainChallenge.durationDays}</div></div>
+        <div class="c-sub">${L.challengeCompletedCount(mainChallenge, date)} выполнено · стрик ${L.challengeStreak(mainChallenge, date)}</div>
         ${date === today && challengeCanCheck(mainChallenge, today) ? `<button class="hero-check ${mainChallenge.checks && mainChallenge.checks[today] ? "done" : ""}" data-challenge-check="${esc(mainChallenge.id)}">${mainChallenge.checks && mainChallenge.checks[today] ? "Готово" : "Выполнено"}</button>` : ""}
       </div>` : ""}
     </div>
-    ${otherChallenges.length ? `<div class="today-challenge-list">${otherChallenges.map((ch) => challengeCardHtml(ch, { compact: true })).join("")}</div>` : ""}
+    ${otherChallenges.length ? `<div class="today-challenge-list">${otherChallenges.map((ch) => challengeCardHtml(ch, { compact: true, date })).join("")}</div>` : ""}
 
     <div class="card">
       <div class="weigh-head">
         <div>
           <div class="eyebrow">Взвешивание</div>
           <div class="weigh-val"><b data-weigh-value>${lastW != null ? cardioNumber(lastW) : "—"}</b><span class="unit" ${lastW == null ? "hidden" : ""}>кг</span></div>
-          <div class="weigh-sub">${isWeigh ? "Пора взвеситься" : "Следующее: " + dayMonth(nextW)}</div>
+          <div class="weigh-sub">${isWeigh ? (date === today ? "Пора взвеситься" : "День взвешивания") : "Следующее · " + dayMonth(nextW)}</div>
         </div>
-        ${isWeigh ? `<span class="badge-due">Сегодня</span>` : ""}
+        ${isWeigh && date === today ? `<span class="badge-due">Сегодня</span>` : ""}
       </div>
       <div class="weigh-input">
         <input id="weigh-val" type="number" step="0.1" inputmode="decimal" placeholder="Вес, кг" />
@@ -666,7 +682,7 @@ function renderToday() {
   manualOpen = false;
   const { title, date, week, journal } = dayParts(s, currentDay);
   screens.today.innerHTML = `
-    <div class="day-switch" data-day-swipe>
+    <div class="day-switch" data-today="${todayISO()}">
       <div class="account-header">
         <button class="account-hero" id="open-profile" aria-label="Открыть профиль">
           <div class="avatar">${profileAvatar(s.settings.profile)}</div>
@@ -676,7 +692,7 @@ function renderToday() {
       </div>
       <div class="day-nav">
         <button class="navbtn" id="day-prev" aria-label="Назад">${ICON.chevL}</button>
-        <button class="calendar-open-btn" id="open-calendar" aria-label="Открыть календарь"><span data-day-track="date">${date}</span></button>
+        <div data-day-track="date">${date}</div>
         <button class="navbtn" id="day-next" aria-label="Вперёд">${ICON.chevR}</button>
       </div>
       <div data-day-track="week">${week}</div>
@@ -728,6 +744,7 @@ function renderToday() {
       syncStatus === "ok" && !lastIntegrationError ? "ok" : "warn");
     renderToday();
   });
+  screens.today.querySelector(".day-switch [data-go-today]")?.addEventListener("click", goToToday);
   document.getElementById("open-calendar").addEventListener("click", () => {
     calendarOpen = true;
     renderToday();
@@ -1025,6 +1042,7 @@ function dayActivityLevel(state, iso) {
 }
 
 function calendarHtml(state, selectedISO) {
+  const today = todayISO();
   const selected = L.parseISO(selectedISO);
   const monthStart = new Date(selected.getFullYear(), selected.getMonth(), 1);
   const firstGridDay = new Date(monthStart);
@@ -1038,7 +1056,7 @@ function calendarHtml(state, selectedISO) {
     const inMonth = d.getMonth() === selected.getMonth();
     const level = dayActivityLevel(state, iso);
     const trained = hasTraining(state.days[iso]);
-    cells.push(`<button aria-label="${shortDate(iso)}${trained ? ", была тренировка" : ""}" class="day-cell ${inMonth ? "" : "muted"} ${iso === selectedISO ? "selected" : ""} ${level ? `active level-${level}` : ""}" data-cal-day="${iso}">
+    cells.push(`<button ${iso === today ? 'aria-current="date"' : ""} aria-label="${shortDate(iso)}${trained ? ", была тренировка" : ""}" class="day-cell ${inMonth ? "" : "muted"} ${iso === selectedISO ? "selected" : ""} ${level ? `active level-${level}` : ""}" data-cal-day="${iso}">
       <span>${d.getDate()}</span>${trained ? ICON.arm : ""}
     </button>`);
   }
@@ -1052,6 +1070,7 @@ function calendarHtml(state, selectedISO) {
     </div>
     <div class="calendar-weekdays">${["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => `<span>${d}</span>`).join("")}</div>
     <div class="calendar-grid">${cells.join("")}</div>
+    ${selectedISO !== today ? todayButton() : ""}
   </div></div>`;
 }
 
@@ -1071,6 +1090,7 @@ function refreshOpenCalendar(state) {
 
 function wireDayCalendar() {
   if (!calendarOpen) return;
+  document.querySelector(".calendar-card [data-go-today]")?.addEventListener("click", goToToday);
   const prev = document.getElementById("cal-prev");
   const next = document.getElementById("cal-next");
   if (prev) prev.addEventListener("click", () => shiftCalendarMonth(-1));
@@ -2770,7 +2790,7 @@ function periodExercises(days, dates) {
       }
     }
   }
-  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  return [...groups.values()];
 }
 
 function percentDelta(current, previous) {
@@ -2943,55 +2963,57 @@ function renderStats() {
   }).join("");
 
   const exGroups = periodExercises(days, dates);
-  const byMuscle = new Map();
-  const muscleSection = group => {
-    const name = exerciseCategory(group);
-    if (!byMuscle.has(name)) byMuscle.set(name, { cards: [], reps: 0, sessions: 0 });
-    return byMuscle.get(name);
-  };
-  exGroups.forEach((group, index) => {
-    if (group.type === "cardio") {
-      if (!group.sessions.length) return;
-      const section = muscleSection(group);
-      section.sessions += group.sessions.length;
-      const rows = group.sessions.map(({ date, value }) =>
-        `<div class="summary-row"><span>${shortDate(date)}</span><b>${esc(value)}</b></div>`).join("");
-      section.cards.push(`<section class="card stat-card exercise-stat"><div class="title">${esc(group.name)}</div>${rows}</section>`);
-      return;
-    }
-    const points = exercisePoints(days, group.key, dates);
-    const previous = exercisePoints(days, group.key, previousDates);
-    const total = points.reduce((a, p) => a + p.value, 0);
-    const totalSets = points.reduce((a, p) => a + p.sets, 0);
-    const previousTotal = previous.reduce((a, p) => a + p.value, 0);
-    const active = points.filter((p) => p.value > 0);
-    const best = active.reduce((acc, p) => (p.value > acc.value ? p : acc), { value: 0, label: "—" });
-    const avg = active.length ? Math.round((total / active.length) * 10) / 10 : 0;
-    const delta = percentDelta(total, previousTotal);
-    const color = colors[index % colors.length];
-    const setsWithWeights = group.weightedSets;
-    if (!total) return;
-    const section = muscleSection(group);
-    section.reps += total;
-    section.cards.push(`<section class="card stat-card exercise-stat">
-      <div class="stat-card-head">
-        <div class="title">${esc(group.name)}</div>
-        <div class="stat-pill" style="--pill-color:${color}">${total} повт.</div>
-      </div>
-      ${Charts.barChart(points, color)}
-      <div class="stat-micro" style="--progress-color:${color}">
-        <span>В среднем<b>${cardioNumber(avg)} повт.</b><small>за тренировку</small></span>
-        <span>Лучший день<b>${best.value} повт.</b><small>${shortDate(best.date, false)}</small></span>
-        <span>Подходы<b>${totalSets}</b></span>
-        <span class="delta ${deltaClass(delta)}">Изменение<b>${delta > 0 ? "+" : ""}${delta}%</b></span>
-      </div>
-      ${
-        setsWithWeights.length
-          ? `<div class="weight-exercise-chart"><div class="mini-title">Вес и повторы</div>${Charts.loadChart(setsWithWeights)}</div>`
-          : ""
+  const categories = rankedGroups(exGroups.map(exercise => ({
+    exercise,
+    sessions: (log.find(exercise)?.sessions || []).filter(s => s.date >= dates[0] && s.date <= endDay),
+  })));
+  const byMuscle = [];
+  let chartIndex = 0;
+  for (const { name, entries } of categories) {
+    const section = { cards: [], reps: 0, sessions: 0 };
+    for (const { exercise: group } of entries) {
+      if (group.type === "cardio") {
+        if (!group.sessions.length) continue;
+        section.sessions += group.sessions.length;
+        const rows = group.sessions.map(({ date, value }) =>
+          `<div class="summary-row"><span>${shortDate(date)}</span><b>${esc(value)}</b></div>`).join("");
+        section.cards.push(`<section class="card stat-card exercise-stat"><div class="title">${esc(group.name)}</div>${rows}</section>`);
+        continue;
       }
-    </section>`);
-  });
+      const points = exercisePoints(days, group.key, dates);
+      const previous = exercisePoints(days, group.key, previousDates);
+      const total = points.reduce((a, p) => a + p.value, 0);
+      const totalSets = points.reduce((a, p) => a + p.sets, 0);
+      const previousTotal = previous.reduce((a, p) => a + p.value, 0);
+      const active = points.filter((p) => p.value > 0);
+      const best = active.reduce((acc, p) => (p.value > acc.value ? p : acc), { value: 0, label: "—" });
+      const avg = active.length ? Math.round((total / active.length) * 10) / 10 : 0;
+      const delta = percentDelta(total, previousTotal);
+      const color = colors[chartIndex++ % colors.length];
+      const setsWithWeights = group.weightedSets;
+      if (!total) continue;
+      section.reps += total;
+      section.cards.push(`<section class="card stat-card exercise-stat">
+        <div class="stat-card-head">
+          <div class="title">${esc(group.name)}</div>
+          <div class="stat-pill" style="--pill-color:${color}">${total} повт.</div>
+        </div>
+        ${Charts.barChart(points, color)}
+        <div class="stat-micro" style="--progress-color:${color}">
+          <span>В среднем<b>${cardioNumber(avg)} повт.</b><small>за тренировку</small></span>
+          <span>Лучший день<b>${best.value} повт.</b><small>${shortDate(best.date, false)}</small></span>
+          <span>Подходы<b>${totalSets}</b></span>
+          <span class="delta ${deltaClass(delta)}">Изменение<b>${delta > 0 ? "+" : ""}${delta}%</b></span>
+        </div>
+        ${
+          setsWithWeights.length
+            ? `<div class="weight-exercise-chart"><div class="mini-title">Вес и повторы</div>${Charts.loadChart(setsWithWeights)}</div>`
+            : ""
+        }
+      </section>`);
+    }
+    if (section.cards.length) byMuscle.push([name, section]);
+  }
   const cardioSessions = exGroups.flatMap(group => group.sessions);
   const distance = cardioSessions.reduce((n, session) => n + (session.metrics.distance || 0), 0);
   const minutes = cardioSessions.reduce((n, session) => n + (session.metrics.minutes || 0), 0);
@@ -3000,7 +3022,7 @@ function renderStats() {
     distance: paired.reduce((n, session) => n + session.metrics.distance, 0),
     minutes: paired.reduce((n, session) => n + session.metrics.minutes, 0),
   });
-  const exBlocks = [...byMuscle].sort(([a], [b]) => a.localeCompare(b, "ru")).map(([name, section]) =>
+  const exBlocks = byMuscle.map(([name, section]) =>
     `<details class="muscle-stats" data-stat-group="${esc(name)}" ${openStatGroups.has(name) ? "open" : ""}>
       <summary><span><b>${esc(name)}</b><small>${section.cards.length} ${pluralRu(section.cards.length, "упражнение", "упражнения", "упражнений")}</small></span>
         <span class="group-reps">${[section.reps || !section.sessions ? `${section.reps} повт.` : "", section.sessions ? `${section.sessions} кардио` : ""].filter(Boolean).join(" · ")}</span>${ICON.chevR}</summary>
@@ -3537,7 +3559,7 @@ if (window.matchMedia("(display-mode: standalone)").matches || navigator.standal
 
 // ---------- Старт ----------
 installDayPager(screens.today, {
-  enabled: () => currentTab === "today" && !calendarOpen,
+  enabled: () => currentTab === "today" && !calendarOpen && !!screens.today.querySelector(".day-switch"),
   prepare: () => {
     // Commit a pending note or measurement while the old date is still selected.
     const active = document.activeElement;
@@ -3558,6 +3580,16 @@ pullOnStart().then(() => refreshActivity());
 
 function refreshVisibleIntegrations() {
   if (document.visibilityState !== "visible") return;
+  // An installed diary can stay open overnight. Keep an explicitly selected
+  // past date, and defer replacing the page while an entry is being edited.
+  const header = currentTab === "today" && screens.today.querySelector(".day-switch");
+  const today = todayISO();
+  if (header && header.dataset.today !== today && !calendarOpen &&
+      !screens.today.querySelector("input:focus,textarea:focus,.journal-page[inert]") &&
+      !document.getElementById("weigh-val")?.value) {
+    if (currentDay === header.dataset.today) currentDay = today;
+    renderToday();
+  }
   refreshActivity();
   if (currentTab === "today") refreshDiary();
 }

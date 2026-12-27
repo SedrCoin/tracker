@@ -126,7 +126,9 @@ export function installDayPager(root, { enabled, prepare }) {
       return;
     }
     suppressUntil = 0;
-    if (!enabled() || event.button !== 0 || !event.target.closest("[data-day-swipe]")) return;
+    if (!enabled() || event.button !== 0) return;
+    // Swipes on cards and habit buttons page the diary. Editing gestures stay native.
+    if (event.target.closest("input,textarea,select,[contenteditable],dialog")) return;
     if (event.clientX < 20 || event.clientX > innerWidth - 20) return;
     drag = { id: event.pointerId, x: event.clientX, lastX: event.clientX, y: event.clientY, velocity: 0, time: performance.now() };
   });

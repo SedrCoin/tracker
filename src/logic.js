@@ -49,9 +49,9 @@ export function challengeDates(challenge) {
   return Array.from({ length: duration }, (_, i) => addDays(start, i));
 }
 
-export function challengeCompletedCount(challenge) {
+export function challengeCompletedCount(challenge, throughDate) {
   const checks = challenge.checks || {};
-  return challengeDates(challenge).filter((iso) => checks[iso] === true).length;
+  return challengeDates(challenge).filter(iso => (!throughDate || iso <= throughDate) && checks[iso] === true).length;
 }
 
 export function challengeStreak(challenge, refISO) {

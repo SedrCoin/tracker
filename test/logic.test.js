@@ -83,6 +83,9 @@ test("челлендж считает выполненные дни и стри�
     checks: { "2026-06-21": true, "2026-06-23": true, "2026-06-24": true },
   };
   assert.equal(challengeCompletedCount(ch), 3);
+  assert.equal(challengeCompletedCount(ch, "2026-06-20"), 0);
+  assert.equal(challengeCompletedCount(ch, "2026-06-22"), 1);
+  assert.equal(challengeCompletedCount(ch, "2026-06-23"), 2);
   assert.equal(challengeStreak(ch, "2026-06-24"), 2);
   assert.equal(challengeStreak(ch, "2026-06-25"), 2);
 });

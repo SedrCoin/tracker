@@ -30,6 +30,32 @@ export function catalogRow({ exercise, sessions }, index, { esc, plus, chart }, 
   </div>`;
 }
 
+const defaultOrder = ["Грудь", "Спина", "Бицепс", "Трицепс", "Плечи", "Ноги", "Кор", "Предплечья", "Всё тело", "Кардио", "Другое"];
+
+// The log merges duplicate blocks into one session per date, newest first.
+// A day with several movements for the same muscle counts once for that group.
+export function rankedGroups(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const name = exerciseCategory(item.exercise);
+    if (!groups.has(name)) groups.set(name, { name, entries: [], dates: new Set(), latest: "" });
+    const group = groups.get(name);
+    group.entries.push(item);
+    for (const { date } of item.sessions) {
+      group.dates.add(date);
+      if (date > group.latest) group.latest = date;
+    }
+  }
+  for (const { entries } of groups.values()) {
+    entries.sort((a, b) => b.sessions.length - a.sessions.length ||
+      (b.sessions[0]?.date || "").localeCompare(a.sessions[0]?.date || "") ||
+      Number(b.source === "personal") - Number(a.source === "personal") ||
+      a.exercise.name.localeCompare(b.exercise.name, "ru"));
+  }
+  return [...groups.values()].sort((a, b) => b.dates.size - a.dates.size ||
+    b.latest.localeCompare(a.latest) || defaultOrder.indexOf(a.name) - defaultOrder.indexOf(b.name));
+}
+
 export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate }) {
   dialog.setAttribute("aria-label", "Упражнения");
   dialog.innerHTML = `<header><h2 tabindex="-1" autofocus>Упражнения</h2><button class="dialog-close" aria-label="Закрыть">${icons.x}</button></header>
@@ -41,15 +67,15 @@ export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate
   const field = dialog.querySelector("input");
   const results = dialog.querySelector(".catalog-results");
   const catalog = items.map((item, index) => ({
-    ...item, index, group: exerciseCategory(item.exercise), terms: exerciseSearchTerms(item.exercise).map(exerciseKey),
-  })).sort((a, b) => a.exercise.name.localeCompare(b.exercise.name, "ru"));
+    ...item, index, terms: exerciseSearchTerms(item.exercise).map(exerciseKey),
+  }));
   const rail = dialog.querySelector(".category-rail");
   let kind = "all", category = "";
-  const order = ["Грудь", "Спина", "Бицепс", "Трицепс", "Плечи", "Ноги", "Кор", "Предплечья", "Всё тело", "Кардио", "Другое"];
+  let groups = [];
   function drawCategories() {
-    const groups = order.filter(group => catalog.some(entry => entry.group === group && matchesKind(entry)));
+    groups = rankedGroups(catalog.filter(matchesKind));
     rail.hidden = groups.length < 2;
-    rail.innerHTML = ["", ...groups].map(name =>
+    rail.innerHTML = ["", ...groups.map(group => group.name)].map(name =>
       `<button data-category="${name}" aria-pressed="${name === category}">${name || "Все группы"}</button>`).join("");
     rail.scrollLeft = 0;
   }
@@ -69,26 +95,21 @@ export function mountCatalog(dialog, items, { icons, onDetails, onPick, onCreate
     const query = field.value.trim();
     const search = exerciseKey(query);
     const words = query.split(/\s+/).map(exerciseKey).filter(Boolean);
-    matches = catalog.filter(entry => {
-      const { group, terms } = entry;
-      if (!matchesKind(entry) || (category && category !== group)) return false;
-      return !search || terms.some(t => t.includes(search)) || words.every(word => terms.some(t => t.includes(word)));
-    });
-    if (search) {
-      const rank = ({ terms: [name] }) => name === search ? 0 : name.startsWith(search) ? 1 : 2;
-      matches.sort((a, b) => rank(a) - rank(b));
+    const rank = ({ terms: [name] }) => name === search ? 0 : name.startsWith(search) ? 1 : 2;
+    const visible = [];
+    for (const { name, entries } of groups) {
+      if (category && category !== name) continue;
+      const rows = entries.filter(({ terms }) => !search || terms.some(t => t.includes(search))
+        || words.every(word => terms.some(t => t.includes(word))));
+      if (!rows.length) continue;
+      if (search) rows.sort((a, b) => rank(a) - rank(b));
+      visible.push({ name, rows });
     }
-    const groups = new Map();
-    for (const entry of matches) {
-      if (!groups.has(entry.group)) groups.set(entry.group, []);
-      groups.get(entry.group).push(entry);
-    }
-    const rank = ([name, rows]) => (rows.some(row => row.source === "personal") ? 0 : order.length) + order.indexOf(name);
-    results.innerHTML = [...groups].sort((a,b) => rank(a) - rank(b))
-      .map(([group, entries]) => {
-        if (!search) entries.sort((a,b) => Number(b.source === "personal") - Number(a.source === "personal"));
-        return `<section class="catalog-group"><h3>${icons.esc(group)}<small>${entries.length}</small></h3>${entries.map(entry => catalogRow(entry, entry.index, icons)).join("")}</section>`;
-      }).join("")
+    if (search) visible.sort((a, b) => rank(a.rows[0]) - rank(b.rows[0]));
+    matches = visible.flatMap(group => group.rows);
+    results.innerHTML = visible.map(({ name, rows }) =>
+      `<section class="catalog-group"><h3>${icons.esc(name)}<small>${rows.length}</small></h3>${rows.map(entry => catalogRow(entry, entry.index, icons)).join("")}</section>`
+    ).join("")
       || `<p class="catalog-empty">${query ? "Совпадений нет" : "В этой группе пока нет упражнений"}</p>`;
     dialog.querySelector("[data-create] span").textContent = query && !matches.length ? `Добавить «${query}»` : "Своё упражнение";
     results.scrollTop = 0;
