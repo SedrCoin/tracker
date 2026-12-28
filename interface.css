@@ -562,3 +562,30 @@ body { font-variant-numeric: lining-nums tabular-nums; }
   .screen .stat-tile span,.screen .stat-tile em { font-size: 11px; }
   .screen .stat-micro span { padding: 9px; }
 }
+
+/* Аккаунт */
+body.auth-open { padding-bottom: 0; }
+.auth-open #tabbar { display: none; }
+.auth-open #screen-today { min-height: 100svh; display: flex; padding: calc(env(safe-area-inset-top) + 32px) 24px calc(env(safe-area-inset-bottom) + 24px); }
+.auth-form { width: min(100%, 380px); margin: auto; }
+.auth-brand { display: flex; gap: 9px; align-items: center; font-size: 19px; letter-spacing: -.5px; font-weight: 650; }
+.auth-brand svg { color: var(--signal); }
+.screen .auth-form h1 { margin: 32px 0 22px; font-size: 34px; }
+.auth-form p, .auth-clean small { color: var(--muted); line-height: 1.4; font-weight: 400; font-size: 14px; margin: 0 0 16px; }
+.auth-form .onboard-field { margin: 15px 0; color: var(--text); gap: 8px; }
+.screen .auth-form .onboard-field input { font: inherit; font-size: 16px; height: 48px; font-weight: 400; border: 1px solid var(--border); background: var(--surface); padding: 0 14px; }
+.screen .auth-form .onboard-field input:focus { border-color: var(--accent-text); }
+.auth-form input::placeholder { font-size: 14px; }
+.auth-form .auth-privacy { margin: 14px 0 8px; font-size: 13px; }
+.auth-optional summary { padding: 6px 0; cursor: pointer; color: var(--muted); font-size: 14px; }
+.auth-optional .onboard-field { margin: 6px 0; }
+.auth-clean { display: flex; align-items: start; gap: 10px; font-size: 15px; padding: 6px 0; }
+.auth-clean input { flex: 0 0 auto; margin: 0; width: 20px; height: 20px; accent-color: var(--signal); }
+.auth-clean small { display: block; font-size: 13px; margin: 5px 0 0; }
+#auth-error:empty { display: none; }
+#auth-error { color: var(--accent-text); margin: 12px 0; }
+#auth-submit { width: 100%; min-height: 50px; border-radius: 14px; margin: 12px 0 8px; font-size: 17px; }
+.auth-link { display: block; width: 100%; background: none; border: none; color: var(--accent-text); min-height: 44px; cursor: pointer; font: inherit; font-size: 15px; font-weight: 550; }
+.auth-link.secondary { color: var(--muted); font-weight: 400; }
+.auth-form[aria-busy="true"] { opacity: .7; }
+#auth-expired[hidden], #sync-conflict[hidden] { display: none; }

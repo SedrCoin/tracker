@@ -1,9 +1,10 @@
-import { extractBearer, tokenMatches } from "./auth.js";
+import { extractBearer, hashPassword, passwordMatches, tokenMatches } from "./auth.js";
+import { clientIp, createRateLimiter } from "./rateLimit.js";
 import { randomBytes } from "node:crypto";
 import { createActivityReader, validActivityDate } from "./activity.js";
 
 function sendJson(res, status, obj, cors) {
-  res.writeHead(status, { "Content-Type": "application/json", ...cors });
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors });
   res.end(JSON.stringify(obj));
 }
 
@@ -28,8 +29,12 @@ function readBody(req, maxBody) {
   });
 }
 
-export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
+export function createApp({ db, token, allowOrigin, maxBody, trustRealIp = false,
+  allow = createRateLimiter({ max: 60, windowMs: 60_000 }),
+  allowRegister = createRateLimiter({ max: 4, windowMs: 60_000 }),
+  allowLogin = createRateLimiter({ max: 12, windowMs: 60_000 }),
   fatsecret = null, diary = null, activity = createActivityReader(), legacyDuolingo = "" }) {
+  const handleCredentials = createCredentialsHandler({ db, maxBody });
   const cors = {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
@@ -53,39 +58,63 @@ export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
       return;
     }
 
-    if (path === "/auth/register") {
-      await handleRegister(req, res, { db, maxBody, cors, allow });
-      return;
+    const ip = clientIp(req, trustRealIp);
+    if (path === "/auth/register" || path === "/auth/login") {
+      const register = path === "/auth/register";
+      if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" }, cors);
+      if (!(register ? allowRegister : allowLogin)(ip)) {
+        return sendJson(res, 429, { error: "rate limited" }, cors);
+      }
+      return handleCredentials(req, res, cors, register);
+    }
+
+    const provided = extractBearer(req.headers.authorization);
+    const legacy = tokenMatches(token, provided);
+    const user = legacy ? null : db.getUserByToken(provided);
+    const account = legacy ? "legacy" : user?.id;
+    const phoneUpload = ["/integrations/fitmind", "/integrations/chess"].includes(path) && req.method === "POST";
+    const keyAccount = phoneUpload ? db.findPhoneAccount(provided) : null;
+    const principal = keyAccount || account;
+    if (!allow(principal ? "account:" + principal : "ip:" + ip)) {
+      return sendJson(res, 429, { error: "rate limited" }, cors);
+    }
+
+    if (path === "/auth/logout") {
+      if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" }, cors);
+      if (!user || !db.revokeSession(provided)) return sendJson(res, 401, { error: "unauthorized" }, cors);
+      return sendJson(res, 200, { ok: true }, cors);
     }
 
     if (path === "/auth/me") {
-      await handleMe(req, res, { db, token, cors, allow });
-      return;
+      if (req.method !== "GET") return sendJson(res, 405, { error: "method not allowed" }, cors);
+      if (legacy) return sendJson(res, 200, { legacy: true, profile: null }, cors);
+      if (!user) return sendJson(res, 401, { error: "unauthorized" }, cors);
+      return sendJson(res, 200, { legacy: false, userId: user.id, login: user.login, profile: user.profile }, cors);
     }
 
     if (path === "/backup") {
-      await handleBackup(req, res, { db, token, cors, allow });
+      await handleBackup(req, res, { db, legacy, cors });
       return;
     }
 
     if (path === "/state") {
-      await handleState(req, res, { db, token, maxBody, cors, allow });
+      await handleState(req, res, { db, legacy, user, provided, maxBody, cors });
       return;
     }
 
     if (path === "/rooms" || path.startsWith("/rooms/")) {
-      await handleRooms(req, res, { db, token, maxBody, cors, allow, path });
+      await handleRooms(req, res, { db, legacy, user, maxBody, cors, path });
       return;
     }
 
     if (path === "/foods/search" || path === "/foods/get") {
-      await handleFoods(req, res, { db, token, fatsecret, cors, allow, path, url });
+      await handleFoods(req, res, { account, fatsecret, cors, path, url });
       return;
     }
 
     if (path.startsWith("/integrations/")) {
       res.setHeader("Cache-Control", "no-store");
-      await handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity, legacyDuolingo });
+      await handleIntegration(req, res, { db, account, provided, phoneUpload, keyAccount, maxBody, cors, path, url, diary, activity, legacyDuolingo });
       return;
     }
 
@@ -93,13 +122,8 @@ export function createApp({ db, token, allowOrigin, maxBody, allow = () => true,
   };
 }
 
-async function handleIntegration(req, res, { db, token, maxBody, cors, allow, path, url, diary, activity, legacyDuolingo }) {
+async function handleIntegration(req, res, { db, account, provided, phoneUpload, keyAccount, maxBody, cors, path, url, diary, activity, legacyDuolingo }) {
   const send = (status, data) => sendJson(res, status, data, cors);
-  if (!allow(req.socket.remoteAddress || "unknown")) return send(429, { error: "rate limited" });
-  const provided = extractBearer(req.headers.authorization);
-  const account = tokenMatches(token, provided) ? "legacy" : db.getUserByToken(provided)?.id;
-  const phoneUpload = ["/integrations/fitmind", "/integrations/chess"].includes(path) && req.method === "POST";
-  const keyAccount = phoneUpload ? db.findPhoneAccount(provided) : null;
   if (phoneUpload ? !keyAccount : !account) return send(401, { error: "unauthorized" });
   let body = {};
   if (req.method === "POST") {
@@ -246,27 +270,14 @@ function publicRoom(room) {
   };
 }
 
-function authenticatedUser(db, token, req) {
-  const provided = extractBearer(req.headers["authorization"]);
-  if (tokenMatches(token, provided)) return { legacy: true, profile: { name: "Артём" } };
-  const user = db.getUserByToken(provided);
-  return user ? { legacy: false, profile: user.profile || {} } : null;
-}
-
-async function handleRooms(req, res, { db, token, maxBody, cors, allow, path }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
+async function handleRooms(req, res, { db, legacy, user, maxBody, cors, path }) {
 
   if (path === "/rooms") {
     if (req.method !== "POST") {
       sendJson(res, 405, { error: "method not allowed" }, cors);
       return;
     }
-    const user = authenticatedUser(db, token, req);
-    if (!user) {
+    if (!legacy && !user) {
       sendJson(res, 401, { error: "unauthorized" }, cors);
       return;
     }
@@ -294,7 +305,7 @@ async function handleRooms(req, res, { db, token, maxBody, cors, allow, path }) 
           rules: cleanRules(body.rules),
           checks: body.checks && typeof body.checks === "object" ? body.checks : {},
         },
-        body.participantName || user.profile.name || "Участник"
+        body.participantName || user?.profile?.name || "Участник"
       );
       sendJson(res, 200, { code: created.code, participantId: created.participantId, secret: created.secret, room: publicRoom(created.room) }, cors);
     } catch (e) {
@@ -385,93 +396,69 @@ async function handleRooms(req, res, { db, token, maxBody, cors, allow, path }) 
   sendJson(res, 405, { error: "method not allowed" }, cors);
 }
 
-async function handleBackup(req, res, { db, token, cors, allow }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
+async function handleBackup(req, res, { db, legacy, cors }) {
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "method not allowed" }, cors);
     return;
   }
-  const provided = extractBearer(req.headers["authorization"]);
-  if (!tokenMatches(token, provided)) {
+  if (!legacy) {
     sendJson(res, 401, { error: "unauthorized" }, cors);
     return;
   }
   sendJson(res, 200, { ok: true, path: db.backup() }, cors);
 }
 
-async function handleRegister(req, res, { db, maxBody, cors, allow }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
-  if (req.method !== "POST") {
-    sendJson(res, 405, { error: "method not allowed" }, cors);
-    return;
-  }
-  let raw;
-  try {
-    raw = await readBody(req, maxBody);
-  } catch {
-    sendJson(res, 400, { error: "bad body" }, cors);
-    return;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    sendJson(res, 400, { error: "invalid json" }, cors);
-    return;
-  }
-  const profile = parsed && parsed.profile;
-  if (!profile || typeof profile.name !== "string" || !profile.name.trim()) {
-    sendJson(res, 400, { error: "missing profile name" }, cors);
-    return;
-  }
-  const cleanProfile = {
-    name: profile.name.trim().slice(0, 80),
-    height: profile.height ? Number(profile.height) : null,
-    weight: profile.weight ? Number(profile.weight) : null,
-    photo: typeof profile.photo === "string" ? profile.photo : "",
-    measurements: profile.measurements && typeof profile.measurements === "object" ? profile.measurements : {},
+function createCredentialsHandler({ db, maxBody }) {
+  // Две параллельные операции scrypt занимают около 64 МиБ. Не копим очередь.
+  let running = 0;
+  return async function handleCredentials(req, res, cors, register) {
+    const send = (status, data) => sendJson(res, status, data, cors);
+    let parsed;
+    try {
+      parsed = await readJson(req, register ? maxBody : Math.min(maxBody, 4096));
+    } catch (error) {
+      return send(error.code === "TOO_LARGE" ? 413 : 400, { error: "invalid payload" });
+    }
+    const rawLogin = typeof parsed?.login === "string" ? parsed.login.trim() : "";
+    const password = parsed?.password;
+    if (!/^[A-Za-z0-9._-]{3,40}$/.test(rawLogin) || typeof password !== "string" ||
+        password.length < 8 || password.length > 128) {
+      return send(400, { error: "invalid credentials" });
+    }
+    const login = rawLogin.toLowerCase();
+    const { profile, state } = parsed;
+    if (register && (!profile || typeof profile.name !== "string" || !profile.name.trim() ||
+        !state || typeof state !== "object" || Array.isArray(state))) {
+      return send(400, { error: "invalid profile or state" });
+    }
+    if (running >= 2) return send(429, { error: "rate limited" });
+    running++;
+    try {
+      if (!register) {
+        const user = db.getLogin(login);
+        const valid = await passwordMatches(password, user?.credentials);
+        const session = valid && user && db.startSession(user.id);
+        return session ? send(200, session) : send(401, { error: "invalid credentials" });
+      }
+
+      const cleanProfile = {
+        name: profile.name.trim().slice(0, 80),
+        height: profile.height ? Number(profile.height) : null,
+        weight: profile.weight ? Number(profile.weight) : null,
+        photo: typeof profile.photo === "string" ? profile.photo : "",
+        measurements: profile.measurements && typeof profile.measurements === "object" ? profile.measurements : {},
+      };
+      const credentials = await hashPassword(password);
+      const session = db.createUser(cleanProfile, state, Date.now(), { login, credentials });
+      return session ? send(200, session) : send(409, { error: "login taken" });
+    } finally {
+      running--;
+    }
   };
-  const now = Date.now();
-  const initialState = parsed.state && typeof parsed.state === "object" ? parsed.state : null;
-  const created = db.createUser(cleanProfile, initialState, now);
-  sendJson(res, 200, created, cors);
 }
 
-async function handleMe(req, res, { db, token, cors, allow }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
-  const provided = extractBearer(req.headers["authorization"]);
-  if (tokenMatches(token, provided)) {
-    sendJson(res, 200, { legacy: true, profile: null }, cors);
-    return;
-  }
-  const user = db.getUserByToken(provided);
-  if (!user) {
-    sendJson(res, 401, { error: "unauthorized" }, cors);
-    return;
-  }
-  sendJson(res, 200, { legacy: false, userId: user.id, profile: user.profile }, cors);
-}
-
-async function handleFoods(req, res, { db, token, fatsecret, cors, allow, path, url }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
-  const provided = extractBearer(req.headers["authorization"]);
-  if (!tokenMatches(token, provided) && !db.getUserByToken(provided)) {
+async function handleFoods(req, res, { account, fatsecret, cors, path, url }) {
+  if (!account) {
     sendJson(res, 401, { error: "unauthorized" }, cors);
     return;
   }
@@ -501,16 +488,8 @@ async function handleFoods(req, res, { db, token, fatsecret, cors, allow, path, 
   }
 }
 
-async function handleState(req, res, { db, token, maxBody, cors, allow }) {
-  const ip = req.socket.remoteAddress || "unknown";
-  if (!allow(ip)) {
-    sendJson(res, 429, { error: "rate limited" }, cors);
-    return;
-  }
+async function handleState(req, res, { db, legacy, user, provided, maxBody, cors }) {
 
-  const provided = extractBearer(req.headers["authorization"]);
-  const legacy = tokenMatches(token, provided);
-  const user = legacy ? null : db.getUserByToken(provided);
   if (!legacy && !user) {
     sendJson(res, 401, { error: "unauthorized" }, cors);
     return;
@@ -544,8 +523,18 @@ async function handleState(req, res, { db, token, maxBody, cors, allow }) {
       sendJson(res, 400, { error: "missing state" }, cors);
       return;
     }
-    const incoming = Number(parsed.updatedAt) || 0;
-    const updatedAt = Math.max(incoming, Date.now());
+    // Пока клиент передавал дневник, сессия могла завершиться.
+    if (!legacy && db.getUserByToken(provided)?.id !== user.id) {
+      return sendJson(res, 401, { error: "unauthorized" }, cors);
+    }
+    // Проверка версии и сохранение в однопроцессной БД выполняются без await.
+    const current = legacy ? db.getState() : db.getUserState(user.id);
+    if (Object.hasOwn(parsed, "baseUpdatedAt") && parsed.baseUpdatedAt !== current.updatedAt) {
+      return sendJson(res, 409, { error: "state changed", updatedAt: current.updatedAt }, cors);
+    }
+    const incoming = Number(parsed.updatedAt);
+    const updatedAt = Math.max(current.updatedAt + 1, Date.now(),
+      Number.isSafeInteger(incoming) && incoming < Number.MAX_SAFE_INTEGER ? incoming : 0);
     if (legacy) db.setState(parsed.state, updatedAt);
     else db.setUserState(user.id, parsed.state, updatedAt);
     sendJson(res, 200, { updatedAt }, cors);

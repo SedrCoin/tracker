@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { openDb } from "../db.js";
 import { createApp } from "../app.js";
+import { createRateLimiter } from "../rateLimit.js";
 
 const TOKEN = "test-token";
 const ORIGIN = "https://sedrcoin.github.io";
 
 async function withServer(run, opts = {}) {
-  const db = openDb(":memory:");
-  const app = createApp({ db, token: TOKEN, allowOrigin: ORIGIN, maxBody: 1000, fatsecret: opts.fatsecret });
+  const db = opts.db || openDb(":memory:");
+  const app = createApp({ db, token: TOKEN, allowOrigin: ORIGIN, maxBody: 1000, ...opts });
   const server = createServer(app);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -86,6 +87,7 @@ test("пустое состояние → null", async () => {
   await withServer(async (base) => {
     const res = await fetch(`${base}/state`, { headers: authH });
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "no-store");
     assert.deepEqual(await res.json(), { state: null, updatedAt: 0 });
   });
 });
@@ -111,7 +113,7 @@ test("POST /auth/register создаёт пользователя с отдел�
     const reg = await fetch(`${base}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: { name: "Миша", height: 180 }, state: { mine: true } }),
+      body: JSON.stringify({ login: "misha", password: "example1", profile: { name: "Миша", height: 180 }, state: { mine: true } }),
     });
     assert.equal(reg.status, 200);
     const created = await reg.json();
@@ -136,18 +138,61 @@ test("POST /auth/register создаёт пользователя с отдел�
   });
 });
 
+test("legacy и два одноимённых аккаунта синхронизируют только свои данные", async () => {
+  await withServer(async (base) => {
+    async function read(token) {
+      const res = await fetch(`${base}/state`, { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(res.status, 200);
+      return (await res.json()).state;
+    }
+    async function write(token, state) {
+      const res = await fetch(`${base}/state`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ state }),
+      });
+      assert.equal(res.status, 200);
+    }
+    async function register(login) {
+      const res = await fetch(`${base}/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ login, password: "example1", profile: { name: "Тест" }, state: {} }),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    }
+
+    await write(TOKEN, { habits: ["legacy"] });
+    const first = await register("first");
+    assert.deepEqual(await read(first.token), {});
+    await write(first.token, { habits: ["first"] });
+    const second = await register("second");
+    assert.notEqual(first.userId, second.userId);
+    assert.notEqual(first.token, second.token);
+    assert.deepEqual(await read(second.token), {});
+    await write(second.token, { habits: ["second"] });
+    assert.deepEqual(await read(TOKEN), { habits: ["legacy"] });
+    await write(TOKEN, { habits: ["updated"] });
+    assert.deepEqual(await read(first.token), { habits: ["first"] });
+    assert.deepEqual(await read(second.token), { habits: ["second"] });
+    assert.deepEqual(await read(TOKEN), { habits: ["updated"] });
+  });
+});
+
 test("GET /auth/me отдаёт профиль пользователя", async () => {
   await withServer(async (base) => {
     const reg = await fetch(`${base}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: { name: "Аня" }, state: {} }),
+      body: JSON.stringify({ login: "anya", password: "example1", profile: { name: "Аня" }, state: {} }),
     });
     const created = await reg.json();
     const me = await fetch(`${base}/auth/me`, { headers: { Authorization: `Bearer ${created.token}` } });
     assert.equal(me.status, 200);
     const body = await me.json();
     assert.equal(body.legacy, false);
+    assert.equal(body.login, "anya");
     assert.equal(body.profile.name, "Аня");
   });
 });
@@ -208,6 +253,14 @@ test("POST /rooms требует токен и создаёт комнату б�
   });
 });
 
+test("создатель комнаты с legacy-токеном без явного имени отображается как Участник", async () => {
+  await withServer(async (base) => {
+    const { res, body } = await createRoom(base, { participantName: undefined });
+    assert.equal(res.status, 200);
+    assert.equal(body.room.participants[body.participantId].name, "Участник");
+  });
+});
+
 test("GET /rooms/:code хранит комнату ещё 60 дней после челленджа", async () => {
   await withServer(async (base) => {
     const today = todayISO();
@@ -228,7 +281,7 @@ test("POST /rooms работает с токеном зарегистриров�
     const reg = await fetch(`${base}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: { name: "Миша" }, state: {} }),
+      body: JSON.stringify({ login: "misha", password: "example1", profile: { name: "Миша" }, state: {} }),
     });
     const user = await reg.json();
     const create = await fetch(`${base}/rooms`, {
@@ -426,4 +479,118 @@ test("/foods/get с токеном → 200 и нутриенты", async () => {
     },
     { fatsecret: mockFatsecret }
   );
+});
+
+const credentials = { login: "  User.ONE_-3 ", password: "example pass!" };
+const registration = { ...credentials, profile: { name: "Test" }, state: { habits: ["test"] } };
+
+function post(base, path, body, headers = {}) {
+  return fetch(base + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+test("вход с двух устройств, завершение отдельной сессии, защита ответа", async () => {
+  await withServer(async base => {
+    const registered = await post(base, "/auth/register", registration);
+    assert.equal(registered.status, 200);
+    assert.equal(registered.headers.get("cache-control"), "no-store");
+    const first = await registered.json();
+    assert.equal(first.login, "user.one_-3");
+    assert.deepEqual(Object.keys(first).sort(), ["login", "profile", "token", "updatedAt", "userId"]);
+    const second = await (await post(base, "/auth/login", { ...credentials, login: first.login })).json();
+    assert.notEqual(first.token, second.token);
+    assert.deepEqual({ ...second, token: first.token }, first);
+    for (const login of [first.login, "nobody"]) {
+      const wrong = await post(base, "/auth/login", { login, password: "wrong pass!" });
+      assert.equal(wrong.status, 401);
+      assert.deepEqual(await wrong.json(), { error: "invalid credentials" });
+    }
+    const a = { Authorization: "Bearer " + first.token };
+    const b = { Authorization: "Bearer " + second.token };
+    const me = await (await fetch(base + "/auth/me", { headers: a })).json();
+    assert.deepEqual(me, { userId: first.userId, login: first.login, profile: first.profile, legacy: false });
+    assert.equal((await post(base, "/backup", {}, a)).status, 401);
+    assert.equal((await post(base, "/auth/logout", {}, a)).status, 200);
+    assert.equal((await post(base, "/auth/logout", {}, a)).status, 401);
+    assert.equal((await post(base, "/auth/logout", {})).status, 401);
+    assert.equal((await post(base, "/auth/logout", {}, authH)).status, 401);
+    for (const path of ["/state", "/auth/me", "/integrations/fitmind"]) {
+      assert.equal((await fetch(base + path, { headers: a })).status, 401);
+      assert.equal((await fetch(base + path, { headers: b })).status, 200);
+    }
+    assert.deepEqual((await (await fetch(base + "/state", { headers: b })).json()).state, registration.state);
+  });
+});
+
+test("два одновременных запроса с одним логином дают 200 и 409", async () => {
+  await withServer(async base => {
+    const responses = await Promise.all([registration, { ...registration, login: "user.one_-3" }]
+      .map(payload => post(base, "/auth/register", payload)));
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  });
+});
+
+test("регистрация проверяет логин, пароль, профиль и начальное состояние", async () => {
+  await withServer(async base => {
+    for (const invalid of [{ login: "ab" }, { login: "юзер" }, { login: "x".repeat(41) },
+      { login: "bad login" }, { password: "1234567" }, { password: "1".repeat(129) },
+      { password: 12345678 }, { profile: { name: " " } }, { state: [] }, { state: null }]) {
+      assert.equal((await post(base, "/auth/register", { ...registration, ...invalid })).status, 400);
+    }
+    assert.equal((await post(base, "/auth/login", {})).status, 400);
+    for (const path of ["/auth/register", "/auth/login", "/auth/logout"]) {
+      assert.equal((await fetch(base + path)).status, 405);
+    }
+  }, { allowRegister: () => true });
+});
+
+test("лимиты входа, регистрации и запросов разных аккаунтов независимы", async () => {
+  const once = () => createRateLimiter({ max: 1, windowMs: 60_000 });
+  await withServer(async base => {
+    const ip1 = { "X-Real-IP": "192.0.2.1" };
+    const ip2 = { "X-Real-IP": "192.0.2.2" };
+    const r1 = await post(base, "/auth/register", registration, ip1);
+    assert.equal(r1.status, 200);
+    assert.equal((await post(base, "/auth/register", registration, ip1)).status, 429);
+    const r2 = await post(base, "/auth/register", { ...registration, login: "second" }, ip2);
+    assert.equal(r2.status, 200);
+    assert.equal((await post(base, "/auth/login", credentials, ip1)).status, 200);
+    assert.equal((await post(base, "/auth/login", credentials, ip1)).status, 429);
+    assert.equal((await post(base, "/auth/login", credentials, ip2)).status, 200);
+    const a = await r1.json();
+    const b = await r2.json();
+    const read = token => fetch(base + "/state", { headers: { ...ip1, Authorization: "Bearer " + token } });
+    assert.equal((await read(a.token)).status, 200);
+    assert.equal((await read(a.token)).status, 429);
+    assert.equal((await read(b.token)).status, 200);
+    assert.equal((await read(TOKEN)).status, 200);
+  }, { allow: once(), allowLogin: once(), allowRegister: once(), trustRealIp: true });
+});
+
+test("baseUpdatedAt защищает запись при конфликте, метка возрастает даже при равных датах", async () => {
+  await withServer(async base => {
+    const first = await (await post(base, "/auth/register", registration)).json();
+    const second = await (await post(base, "/auth/login", credentials)).json();
+    const future = Date.now() + 60_000;
+    const write = (token, state, baseUpdatedAt) => fetch(base + "/state", {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ state, baseUpdatedAt, updatedAt: future }),
+    });
+    for (const [a, b, version] of [[first.token, second.token, first.updatedAt], [TOKEN, TOKEN, 0]]) {
+      const saved = await write(a, { n: 1 }, version);
+      assert.equal(saved.status, 200);
+      assert.equal((await saved.json()).updatedAt, future);
+      const conflict = await write(b, { n: 2 }, version);
+      assert.equal(conflict.status, 409);
+      assert.equal((await conflict.json()).updatedAt, future);
+      const read = await fetch(base + "/state", { headers: { Authorization: "Bearer " + b } });
+      assert.deepEqual(await read.json(), { state: { n: 1 }, updatedAt: future });
+      assert.equal((await (await write(b, { n: 3 }, future)).json()).updatedAt, future + 1);
+      assert.equal((await (await write(a, { n: 4 })).json()).updatedAt, future + 2);
+    }
+  });
 });

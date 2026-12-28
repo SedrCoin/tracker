@@ -1,8 +1,9 @@
 import { injectLiquidGlassFilter } from "./vendor/liquid-glass/core.js";
-import { createStore } from "./storage.js";
-import * as L from "./logic.js?v=20261227-02";
+import { createStore } from "./storage.js?v=20261228-01";
+import * as L from "./logic.js?v=20261228-01";
 import * as Charts from "./charts.js?v=20261127-05";
-import * as Sync from "./sync.js";
+import * as Sync from "./sync.js?v=20261228-01";
+import { showAccountForm } from "./account-ui.js?v=20261228-01";
 import { CHALLENGE_TEMPLATES, challengeTemplateById } from "./challenge-catalog.js";
 import { createProgressMap } from "./progress-map.js?v=20261220-02";
 
@@ -16,18 +17,19 @@ import { installDayPager } from "./day-pager.js?v=20261227-02";
 import { glassTabs } from "./glass-tabs.js";
 import {
   applyChess, applyDuolingo, displayedHabitStreak, fetchIntegration, manualNutritionMeals, markImportedDates, withDiaryMeals,
-} from "./integrations.js?v=20261220-03";
+} from "./integrations.js?v=20261228-01";
 
 const selectTabLens = glassTabs(document.getElementById("tabbar"));
 let preferredBodySide = null;
-const store = createStore(window.localStorage);
-const progressMap = createProgressMap(window.localStorage);
 
 function configuredApiUrl() {
   const explicit =
     (window.TRACKER_API_URL && String(window.TRACKER_API_URL).trim()) ||
     (document.querySelector('meta[name="tracker-api-url"]')?.content || "").trim();
   if (explicit) return explicit.replace(/\/$/, "");
+  if (window.location.origin === "https://sedrcoin.github.io" && window.location.pathname.startsWith("/tracker/")) {
+    return "https://blitsplus.ru/trackerapi";
+  }
   if (window.location.protocol === "https:" && !window.location.hostname.endsWith("github.io")) {
     return `${window.location.origin}/trackerapi`;
   }
@@ -40,15 +42,18 @@ function withDetectedSyncConfig(cfg) {
   return apiUrl ? { ...(cfg || {}), apiUrl } : cfg;
 }
 
-let syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
+const syncCfg = withDetectedSyncConfig(Sync.loadSyncConfig(window.localStorage));
+const accountStorage = Sync.accountStorage(window.localStorage, syncCfg);
+const store = createStore(accountStorage);
+const progressMap = createProgressMap(accountStorage);
 let syncStatus = "idle"; // idle | syncing | ok | offline
-const APP_VERSION = "20261227-02";
+const APP_VERSION = "20261228-01";
 const showNutrition = false;
 let todayRoute = "main"; // main | nutrition
 const mapAvailable = false;
 let statsView = "stats"; // stats | map
 try {
-  if (mapAvailable && window.localStorage.getItem("tracker.progress.view") === "map") statsView = "map";
+  if (mapAvailable && accountStorage.getItem("tracker.progress.view") === "map") statsView = "map";
 } catch { /* The selected tab can also live in memory. */ }
 let statsRange = "week"; // week | month
 let statsEndDay = null;
@@ -84,7 +89,7 @@ let diaryStatus = null;
 let diaryAuthUrl = "";
 
 async function refreshActivity(force = false) {
-  if (!Sync.isConfigured(syncCfg)) return;
+  if (!Sync.isConfigured(syncCfg) || leaving || syncStatus === "conflict") return;
   if (activityRefresh) return activityRefresh;
   if (!force && Date.now() - lastActivityRefresh < 60_000) return;
   lastActivityRefresh = Date.now();
@@ -98,7 +103,7 @@ async function refreshActivity(force = false) {
     fetchIntegration(config, "chess"),
     fetchIntegration(config, "fitmind"),
   ]).then(([duolingo, chess, fitmind]) => {
-    if (syncCfg !== config) return;
+    if (leaving || syncCfg !== config) return;
     const state = store.get();
     const today = todayISO();
     lastIntegrationError = [duolingo, chess, fitmind].some(result => result.status === "rejected");
@@ -183,19 +188,45 @@ function friendlySaveError(err) {
   return "Не удалось сохранить профиль. Попробуй ещё раз.";
 }
 
-async function syncProfileState(state, profile) {
-  if (!syncCfg.apiUrl) return "local";
-  if (syncCfg.token) {
-    await pushNow({ throwOnError: true });
-    return "synced";
+async function syncProfileState() {
+  if (!Sync.isConfigured(syncCfg)) return "local";
+  await pushNow({ throwOnError: true });
+  return "synced";
+}
+
+function openAccountForm() {
+  const local = store.get();
+  const existing = profileComplete(local) || local.habits.length || local.weighIns.length ||
+    local.settings.counters.length || local.measurements.length || local.challenges.length ||
+    local.exercises.length || Object.keys(local.days).length;
+  document.body.classList.add("auth-open");
+  for (const screen of Object.values(screens)) {
+    screen.replaceChildren();
+    screen.classList.toggle("hidden", screen !== screens.today);
   }
-  const client = Sync.createSyncClient(syncCfg, window.fetch.bind(window));
-  const created = await client.register(profile, state);
-  syncCfg = { ...syncCfg, token: created.token };
-  Sync.saveSyncConfig(window.localStorage, syncCfg);
-  if (created.profile) state.settings.profile = created.profile;
-  store.set(state);
-  return "registered";
+  currentTab = "today";
+  window.scrollTo(0, 0);
+  showAccountForm(screens.today, {
+    apiUrl: syncCfg.apiUrl,
+    initialLogin: syncCfg.scope === "signed-out",
+    local: existing ? local : null,
+    measurements: MEASUREMENT_FIELDS,
+    onDone: reloadAccount,
+    onSkip: existing ? () => {
+      accountStorage.setItem("tracker.deferRegistration", "1");
+      document.body.classList.remove("auth-open");
+      show("today");
+    } : null,
+  });
+}
+
+function syncFailure(error) {
+  if (error?.status === 409) {
+    setSyncStatus("conflict");
+    notify("Есть изменения на другом устройстве. Проверь синхронизацию в настройках.", "warn");
+  } else if (error?.status === 401) {
+    setSyncStatus("expired");
+  } else setSyncStatus("offline");
 }
 
 function syncStatusLabel() {
@@ -204,7 +235,9 @@ function syncStatusLabel() {
       idle: "не настроено",
       syncing: "синхронизация…",
       ok: "синхронизировано",
-      offline: "нет сети",
+      offline: "нет связи",
+      conflict: "есть правки на двух устройствах",
+      expired: "нужно войти заново",
     }[syncStatus] || ""
   );
 }
@@ -212,50 +245,106 @@ function setSyncStatus(s) {
   syncStatus = s;
   const el = document.getElementById("sync-status");
   if (el) el.textContent = syncStatusLabel();
+  const conflict = document.getElementById("sync-conflict");
+  if (conflict) conflict.hidden = s !== "conflict";
+  const expired = document.getElementById("auth-expired");
+  if (expired) expired.hidden = s !== "expired";
 }
 
+const syncClient = Sync.createSyncClient(syncCfg, window.fetch.bind(window));
+let pulling = null;
+let pushing = null;
+let leaving = false;
+
 async function pullOnStart() {
-  if (!Sync.isConfigured(syncCfg)) {
-    setSyncStatus("idle");
-    return;
-  }
-  setSyncStatus("syncing");
-  try {
-    const client = Sync.createSyncClient(syncCfg, window.fetch.bind(window));
-    const remote = await client.pull();
-    const localUpdatedAt = store.getMeta().updatedAt;
-    const received = remote.state && Sync.chooseNewer(localUpdatedAt, remote.updatedAt) === "remote";
-    if (received) {
-      const migrated = store.applyRemote(remote.state, remote.updatedAt);
-      if (migrated) await pushNow();
-    } else {
-      await pushNow(); // на сервере пусто/старее — заливаем локальное
+  if (!Sync.isConfigured(syncCfg) || leaving) return;
+  if (pulling) return pulling;
+  pulling = (async () => {
+    setSyncStatus("syncing");
+    try {
+      if (pushing) await pushing;
+      const before = store.getMeta();
+      const remote = await syncClient.pull();
+      if (leaving || pushing) return;
+      const meta = store.getMeta();
+      if (before.updatedAt !== meta.updatedAt) return;
+      if (meta.dirty) {
+        if (remote.updatedAt !== meta.baseUpdatedAt) {
+          // Если при записи пропал только ответ, повторная отправка не нужна.
+          if (JSON.stringify(remote.state) !== JSON.stringify(store.get())) {
+            throw Object.assign(new Error("state changed"), { status: 409 });
+          }
+          store.acknowledge(meta.updatedAt, remote.updatedAt);
+        } else await pushNow({ throwOnError: true });
+      } else if (remote.state && remote.updatedAt > meta.updatedAt) {
+        store.applyRemote(remote.state, remote.updatedAt);
+        show(currentTab);
+      } else if (!syncCfg.userId && meta.updatedAt > remote.updatedAt) {
+        // Отложенные изменения предыдущей версии клиента без флага dirty.
+        await pushNow({ throwOnError: true, baseUpdatedAt: remote.updatedAt });
+      }
+      setSyncStatus("ok");
+      flushAllSharedChallenges();
+    } catch (error) {
+      syncFailure(error);
     }
-    setSyncStatus("ok");
-    if (received) show(currentTab);
-    flushAllSharedChallenges();
-  } catch {
-    setSyncStatus("offline");
-  }
+  })().finally(() => { pulling = null; });
+  return pulling;
 }
 
 let pushTimer = null;
-function schedulePush() {
-  if (!Sync.isConfigured(syncCfg)) return;
+function reloadAccount() {
+  leaving = true;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(pushNow, 800);
+  document.body.replaceChildren();
+  window.location.reload();
+}
+window.addEventListener("storage", event => {
+  if (event.storageArea === window.localStorage && Sync.configChanged(event.key)) reloadAccount();
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted && Sync.loadSyncConfig(localStorage).token !== syncCfg.token) reloadAccount();
+});
+function schedulePush() {
+  if (!Sync.isConfigured(syncCfg) || leaving) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(pushNow, 500);
 }
 async function pushNow(options = {}) {
-  if (!Sync.isConfigured(syncCfg)) return;
-  setSyncStatus("syncing");
+  if (!Sync.isConfigured(syncCfg) || leaving) return;
+  clearTimeout(pushTimer);
   try {
-    const client = Sync.createSyncClient(syncCfg, window.fetch.bind(window));
-    const { updatedAt } = await client.push(store.get(), store.getMeta().updatedAt);
-    store.applyRemote(store.get(), updatedAt); // выровнять локальный updatedAt по серверному
-    setSyncStatus("ok");
-  } catch (e) {
-    setSyncStatus("offline");
-    if (options.throwOnError) throw e;
+    if (pushing) await pushing;
+    if (leaving) return;
+    const meta = store.getMeta();
+    if (!meta.dirty && options.baseUpdatedAt == null) return;
+    setSyncStatus("syncing");
+    pushing = syncClient.push(store.get(), meta.updatedAt, options.baseUpdatedAt ?? meta.baseUpdatedAt)
+      .then(({ updatedAt }) => {
+        if (leaving) return;
+        store.acknowledge(meta.updatedAt, updatedAt);
+        if (!store.getMeta().dirty) setSyncStatus("ok");
+      }).finally(() => { pushing = null; });
+    await pushing;
+  } catch (error) {
+    syncFailure(error);
+    if (options.throwOnError) throw error;
+  }
+}
+
+async function signOut(button) {
+  button.disabled = true;
+  try {
+    await pushNow({ throwOnError: true });
+    if (store.getMeta().dirty) throw new Error("pending");
+    leaving = true;
+    await syncClient.logout();
+    Sync.forgetSession(window.localStorage, syncCfg);
+    reloadAccount();
+  } catch (error) {
+    leaving = false;
+    button.disabled = false;
+    notify("Не удалось завершить синхронизацию. Дневник оставлен на устройстве.", "warn");
   }
 }
 
@@ -308,6 +397,7 @@ function challengePhotoIndex(date = new Date()) {
 }
 
 function accountLabel() {
+  if (syncCfg.login) return "@" + syncCfg.login;
   if (Sync.isConfigured(syncCfg)) return "Аккаунт подключён";
   return "Локальный профиль";
 }
@@ -737,9 +827,9 @@ function renderToday() {
   if (accountSync) accountSync.addEventListener("click", async (e) => {
     e.stopPropagation();
     if (!Sync.isConfigured(syncCfg)) { show("settings"); notify("Подключи синхронизацию в настройках", "warn"); return; }
-    await pushNow();
+    await pullOnStart();
     await Promise.all([refreshActivity(true), refreshDiary(currentDay, true)]);
-    notify(syncStatus !== "ok" ? "Нет связи с сервером. Данные сохранены на устройстве" :
+    notify(syncStatus !== "ok" ? syncStatusLabel() :
       lastIntegrationError ? "Часть подключений пока недоступна" : "Данные синхронизированы",
       syncStatus === "ok" && !lastIntegrationError ? "ok" : "warn");
     renderToday();
@@ -807,9 +897,9 @@ function renderOnboarding(state) {
   const stepBody = [
     `<div class="onboard-step">
       <h1>Как тебя зовут?</h1>
-      <p>Имя будет видно в профиле и поможет отделить твои данные от друзей.</p>
+      <p>Это имя увидят участники общих челленджей.</p>
       <label class="onboard-field">Имя
-        <input id="onboard-name" autocomplete="name" value="${esc(onboardingDraft.name)}" placeholder="Артём">
+        <input id="onboard-name" autocomplete="name" value="${esc(onboardingDraft.name)}">
       </label>
     </div>`,
     `<div class="onboard-step">
@@ -846,9 +936,9 @@ function renderOnboarding(state) {
         </div>
         ${stepBody}
         <div class="onboard-actions">
-          <button class="btn" id="onboard-next">${step === 2 ? "Войти" : "Дальше"}</button>
+          <button class="btn" id="onboard-next">${step === 2 ? "Сохранить профиль" : "Дальше"}</button>
         </div>
-        <div class="onboard-note" id="onboard-note">${syncCfg.apiUrl ? "Создам аккаунт на сервере и включу синхронизацию." : "Профиль сохранится на этом устройстве."}</div>
+        <div class="onboard-note" id="onboard-note">${syncCfg.apiUrl ? "Профиль и дневник синхронизируются с сервером." : "Профиль и дневник останутся в этом браузере."}</div>
       </div>
     </div>`;
 
@@ -864,6 +954,7 @@ function renderOnboarding(state) {
     });
   };
   const finish = async () => {
+    if (next.disabled) return;
     collectStep();
     if (!onboardingDraft.name) {
       onboardingStep = 0;
@@ -898,17 +989,19 @@ function renderOnboarding(state) {
       list.push({ date: currentDay, ...measurements });
     }
     let localSaved = false;
+    for (const button of screens.today.querySelectorAll(".onboarding button")) button.disabled = true;
     try {
       store.set(st);
       localSaved = true;
-      await syncProfileState(st, profile);
+      await syncProfileState();
       onboardingDraft = null;
       onboardingStep = 0;
       renderToday();
     } catch (e) {
-      if (!localSaved) store.set(st);
-      document.getElementById("onboard-note").textContent = friendlySaveError(e);
-      setTimeout(renderToday, 700);
+      const note = document.getElementById("onboard-note");
+      if (note) note.textContent = friendlySaveError(e);
+      if (localSaved) setTimeout(renderToday, 700);
+      else for (const button of screens.today.querySelectorAll(".onboarding button")) button.disabled = false;
     }
   };
   const next = document.getElementById("onboard-next");
@@ -987,11 +1080,9 @@ function renderProfileEditor() {
     try {
       store.set(next);
       localSaved = true;
-      const syncResult = await syncProfileState(next, next.settings.profile);
+      const syncResult = await syncProfileState();
       if (syncResult === "synced") {
         notify("Профиль сохранён и синхронизирован", "ok");
-      } else if (syncResult === "registered") {
-        notify("Аккаунт создан, профиль сохранён на сервере", "ok");
       } else {
         notify("Профиль сохранён на устройстве", "ok");
       }
@@ -1132,7 +1223,7 @@ function sharedApiBase(shared) {
 }
 async function createRoomForChallenge(challenge) {
   if (!syncCfg.apiUrl) throw new Error("api required");
-  if (!syncCfg.token) await syncProfileState(store.get(), (store.get().settings || {}).profile || { name: "Профиль" });
+  if (!syncCfg.token) { openAccountForm(); throw new Error("registration required"); }
   const state = store.get();
   const profile = (state.settings && state.settings.profile) || {};
   const res = await window.fetch(`${apiBase()}/rooms`, {
@@ -2301,6 +2392,7 @@ function weeklyRemaining(total, target) {
 }
 
 function habitsHtml(s, selected) {
+  if (!s.habits.length) return '<button class="btn ghost" data-new-habit>Добавить привычку</button>';
   const day = s.days[selected] || {};
   const daily = s.habits.filter((h) => h.frequency !== "weekly");
   const weekly = s.habits.filter((h) => h.frequency === "weekly");
@@ -2341,6 +2433,8 @@ function habitsHtml(s, selected) {
 }
 
 function wireHabits(s) {
+  const add = document.querySelector("#today-habits [data-new-habit]");
+  if (add) add.onclick = () => { if (addHabit()) renderToday(); };
   const daily = s.habits.filter(h => h.frequency !== "weekly");
   const weekly = s.habits.filter(h => h.frequency === "weekly");
   const toggle = (btn, id, date) => {
@@ -2877,7 +2971,7 @@ function wireProgressTabs() {
   const buttons = [...screens.stats.querySelectorAll("[data-progress-view]")];
   const select = (view) => {
     statsView = view;
-    try { window.localStorage.setItem("tracker.progress.view", view); } catch { /* Optional preference. */ }
+    try { accountStorage.setItem("tracker.progress.view", view); } catch { /* Optional preference. */ }
     renderStats();
     screens.stats.querySelector(`[data-progress-view="${view}"]`)?.focus({ preventScroll: true });
   };
@@ -3214,7 +3308,17 @@ function renderSettings() {
     <div class="card"><div class="eyebrow">Замеры веса</div><div id="weigh-list"></div>
       <button class="btn ghost" id="add-weigh">Добавить замер</button></div>
     <div class="card"><div class="eyebrow">Резервная копия</div><p class="settings-help">Сохрани историю в файл или восстанови её из бэкапа.</p><div class="settings-actions"><button class="btn ghost" id="export">Экспорт</button><button class="btn ghost" id="import">Импорт</button></div><input type="file" id="import-file" accept="application/json,.json" hidden></div>
-    <div class="card"><div class="eyebrow">Синхронизация</div><p class="settings-help">Статус: <span id="sync-status">${syncStatusLabel()}</span></p><label class="onboard-field">Адрес API<input id="sync-url" type="url" placeholder="https://example.com/trackerapi" value="${esc(syncCfg.apiUrl || "")}"></label><label class="onboard-field">Ключ доступа<input id="sync-token" type="password" autocomplete="off" value="${esc(syncCfg.token || "")}"></label><div class="settings-actions"><button class="btn" id="sync-save">Подключить</button><button class="btn ghost" id="sync-now">Синхронизировать</button></div></div>
+    <div class="card"><div class="eyebrow">Синхронизация</div>
+      <p class="settings-help">${syncCfg.login ? "@" + esc(syncCfg.login) + " · " : ""}<span id="sync-status">${syncStatusLabel()}</span></p>
+      <div id="sync-conflict" ${syncStatus !== "conflict" ? "hidden" : ""}>
+        <p class="settings-help">Сохрани местные правки через «Экспорт» перед заменой.</p>
+        <button class="btn ghost" id="sync-replace">Взять версию с сервера</button>
+      </div>
+      ${syncCfg.userId ? `<button id="auth-expired" ${syncStatus !== "expired" ? "hidden" : ""} class="btn">Войти заново</button>
+        <div class="settings-actions"><button class="btn" id="sync-now">Синхронизировать</button><button class="btn ghost" id="auth-logout">Выйти</button></div>`
+        : syncCfg.apiUrl && !syncCfg.token ? '<button class="btn" id="auth-connect">Создать аккаунт или войти</button>'
+        : `<label class="onboard-field">Адрес API<input id="sync-url" type="url" placeholder="https://example.com/trackerapi" value="${esc(syncCfg.apiUrl || "")}"></label><label class="onboard-field">Ключ доступа<input id="sync-token" type="password" autocomplete="off" value="${esc(syncCfg.token || "")}"></label><div class="settings-actions"><button class="btn" id="sync-save">Подключить</button><button class="btn ghost" id="sync-now">Синхронизировать</button></div>`}
+    </div>
     <div class="app-version">Версия ${APP_VERSION}</div>
   `;
   screens.settings.querySelector(".theme-choice").onchange = event => {
@@ -3277,7 +3381,7 @@ function wireIntegrationSettings() {
     target.disabled = true;
     try {
       const result = await fetchIntegration(config, "fatsecret", { action, verifier });
-      if (syncCfg !== config) return;
+      if (leaving || syncCfg !== config) return;
       diaryAuthUrl = result.authorizeUrl || "";
       if (typeof result.connected === "boolean") {
         diaryDays.clear();
@@ -3397,31 +3501,60 @@ function wireSettings() {
   const importFile = document.getElementById("import-file");
   if (importFile) importFile.addEventListener("change", importData);
 
+  document.getElementById("auth-logout")?.addEventListener("click", e => signOut(e.currentTarget));
+  document.getElementById("auth-connect")?.addEventListener("click", openAccountForm);
+  document.getElementById("auth-expired")?.addEventListener("click", () => {
+    // Оставляем локальную копию в отдельном кэше до повторного входа.
+    Sync.saveSyncConfig(localStorage, { apiUrl: syncCfg.apiUrl, scope: "signed-out", original: syncCfg.original });
+    reloadAccount();
+  });
+  document.getElementById("sync-replace").onclick = async () => {
+    if (!confirm("Заменить местные правки версией с сервера?")) return;
+    try {
+      clearTimeout(pushTimer);
+      const remote = await syncClient.pull();
+      store.applyRemote(remote.state, remote.updatedAt);
+      reloadAccount();
+    } catch { notify("Не удалось получить дневник с сервера", "error"); }
+  };
   const syncSave = document.getElementById("sync-save");
   if (syncSave) syncSave.addEventListener("click", async () => {
     const apiUrl = document.getElementById("sync-url").value.trim().replace(/\/$/, "");
     const token = document.getElementById("sync-token").value.trim();
-    if (!/^https?:\/\//.test(apiUrl) || !token) { notify("Укажи полный адрес API и ключ доступа", "warn"); return; }
-    if (syncCfg.apiUrl !== apiUrl || syncCfg.token !== token) {
-      diaryDays.clear();
-      diaryStatus = null;
-      diaryAuthUrl = "";
+    if (!apiUrl || !token) { notify("Укажи полный адрес API и ключ доступа", "warn"); return; }
+    if (syncCfg.apiUrl === apiUrl && syncCfg.token === token) {
+      await pullOnStart();
+      return;
     }
-    syncCfg = { apiUrl, token };
-    Sync.saveSyncConfig(window.localStorage, syncCfg);
-    await pullOnStart();
-    await refreshActivity(true);
-    show("settings");
-    notify(syncStatus === "ok" ? "Синхронизация подключена" : "Не удалось подключиться. Проверь адрес и ключ", syncStatus === "ok" ? "ok" : "error");
+    if (syncCfg.token === token) { notify("Для другого адреса нужен отдельный ключ", "warn"); return; }
+    syncSave.disabled = true;
+    try {
+      await Sync.connectAccount(window.localStorage, { apiUrl, token }, window.fetch.bind(window));
+      // Прежняя страница продолжает использовать только свою пару ключ/кэш
+      // до перезагрузки. Сбрасываем также формы, таймеры и ответы интеграций.
+      reloadAccount();
+    } catch (error) {
+      syncSave.disabled = false;
+      notify(error.name === "QuotaExceededError" ? "Не хватает места для второго дневника" : "Проверь HTTPS-адрес API и ключ. Профиль не изменён", "error");
+    }
   });
   const syncNow = document.getElementById("sync-now");
   if (syncNow) syncNow.addEventListener("click", async () => {
     if (!Sync.isConfigured(syncCfg)) { notify("Сначала подключи синхронизацию", "warn"); return; }
-    await pushNow();
+    await pullOnStart();
     await refreshActivity(true);
-    notify(syncStatus === "ok" ? "Данные синхронизированы" : "Нет связи с сервером", syncStatus === "ok" ? "ok" : "error");
+    notify(syncStatus === "ok" ? "Данные синхронизированы" : syncStatusLabel(), syncStatus === "ok" ? "ok" : "error");
     renderSettings();
   });
+}
+
+function addHabit() {
+  const name = prompt("Название привычки")?.trim();
+  if (!name) return false;
+  const st = store.get();
+  st.habits.push({ id: normalizeId(name, st.habits), name, frequency: "daily" });
+  saveState(st);
+  return true;
 }
 
 function renderEditableList(containerId, key, addBtnId) {
@@ -3463,12 +3596,7 @@ function renderEditableList(containerId, key, addBtnId) {
   }));
   document.getElementById(addBtnId).addEventListener("click", () => {
     if (key === "exercises") { openExerciseForm({ settings: true }); return; }
-    const name = prompt("Название привычки")?.trim();
-    if (!name) return;
-    const st = store.get();
-    st.habits.push({ id: normalizeId(name, st.habits), name, frequency: "daily" });
-    saveState(st);
-    renderSettings();
+    if (addHabit()) renderSettings();
   });
 }
 
@@ -3574,12 +3702,18 @@ installDayPager(screens.today, {
 });
 
 let renderedChallengePhoto = challengePhotoIndex();
-show("today");
-flushAllSharedChallenges();
-pullOnStart().then(() => refreshActivity());
+const needsRegistration = syncCfg.apiUrl && !syncCfg.token &&
+  (!profileComplete(store.get()) || accountStorage.getItem("tracker.deferRegistration") !== "1");
+if (needsRegistration) {
+  openAccountForm();
+} else {
+  show("today");
+  if (Sync.isConfigured(syncCfg)) pullOnStart().then(() => refreshActivity());
+  else flushAllSharedChallenges();
+}
 
 function refreshVisibleIntegrations() {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || leaving || document.body.classList.contains("auth-open")) return;
   // An installed diary can stay open overnight. Keep an explicitly selected
   // past date, and defer replacing the page while an entry is being edited.
   const header = currentTab === "today" && screens.today.querySelector(".day-switch");
@@ -3590,11 +3724,18 @@ function refreshVisibleIntegrations() {
     if (currentDay === header.dataset.today) currentDay = today;
     renderToday();
   }
-  refreshActivity();
+  if (!Sync.isConfigured(syncCfg)) return;
+  if (!document.activeElement?.matches("input,textarea,select") && !document.querySelector("dialog[open]") &&
+      !screens.today.querySelector(".detail-accent") && syncStatus !== "conflict") {
+    pullOnStart().then(() => refreshActivity());
+  } else refreshActivity();
   if (currentTab === "today") refreshDiary();
 }
 document.addEventListener("visibilitychange", refreshVisibleIntegrations);
 window.addEventListener("online", refreshVisibleIntegrations);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && store.getMeta().dirty) pushNow();
+});
 setInterval(refreshVisibleIntegrations, 60_000);
 
 setInterval(() => {

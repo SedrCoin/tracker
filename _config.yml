@@ -1,0 +1,8 @@
+# GitHub Pages serves the PWA. Keep development files out of the site build.
+exclude:
+  - server/
+  - docs/
+  - test/
+  - README.md
+  - AGENTS.md
+  - package.json

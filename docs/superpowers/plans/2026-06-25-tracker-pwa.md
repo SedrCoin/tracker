@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Это план первой версии. Все записи в примерах вымышлены и предназначены для тестов. В текущей версии у новых профилей нет готовых привычек и записей.
+
 **Goal:** Собрать офлайн-PWA для iPhone, в которую владелец каждый день записывает тренировки/привычки/вес, и которая считает счётчики и строит графики.
 
 **Architecture:** Чистый HTML/CSS/JS без сборки. Вся чистая логика (даты, счётчики, стрики, агрегация, сидинг) вынесена в ES-модуль `src/logic.js`, тестируется через `node --test`. UI рендерится в `src/app.js` и проверяется вручную в браузере. Данные — в `localStorage`. Офлайн — через service worker.
@@ -102,20 +104,20 @@ git commit -m "chore: скелет проекта и smoke-тест"
 import { parseISO, toISO, addDays, daysBetween } from "../src/logic.js";
 
 test("toISO форматирует дату", () => {
-  assert.equal(toISO(new Date(2026, 5, 25)), "2026-06-25"); // месяц 5 = июнь
+  assert.equal(toISO(new Date(2025, 0, 5)), "2025-01-05"); // месяц 0 = январь
 });
 
 test("parseISO -> toISO роундтрип", () => {
-  assert.equal(toISO(parseISO("2026-06-22")), "2026-06-22");
+  assert.equal(toISO(parseISO("2025-01-02")), "2025-01-02");
 });
 
 test("addDays через границу месяца", () => {
-  assert.equal(addDays("2026-06-22", 14), "2026-07-06");
+  assert.equal(addDays("2025-01-02", 14), "2025-01-16");
 });
 
 test("daysBetween считает целые дни", () => {
-  assert.equal(daysBetween("2026-06-22", "2026-06-25"), 3);
-  assert.equal(daysBetween("2026-06-25", "2026-06-22"), -3);
+  assert.equal(daysBetween("2025-01-02", "2025-01-05"), 3);
+  assert.equal(daysBetween("2025-01-05", "2025-01-02"), -3);
 });
 ```
 
@@ -176,28 +178,28 @@ git commit -m "feat: помощники по датам"
 ```js
 import { challengeRemaining, challengeDayNumber, daysSince } from "../src/logic.js";
 
-const challenge = { anchorDate: "2026-06-22", remainingAtAnchor: 75 };
+const challenge = { anchorDate: "2025-01-02", remainingAtAnchor: 75 };
 
 test("остаток челленджа на якоре = 75", () => {
-  assert.equal(challengeRemaining(challenge, "2026-06-22"), 75);
+  assert.equal(challengeRemaining(challenge, "2025-01-02"), 75);
 });
 
-test("остаток челленджа на 25.06 = 72", () => {
-  assert.equal(challengeRemaining(challenge, "2026-06-25"), 72);
+test("остаток челленджа на 05.01 = 72", () => {
+  assert.equal(challengeRemaining(challenge, "2025-01-05"), 72);
 });
 
 test("остаток не уходит ниже 0", () => {
-  assert.equal(challengeRemaining(challenge, "2026-12-31"), 0);
+  assert.equal(challengeRemaining(challenge, "2025-12-31"), 0);
 });
 
 test("номер дня челленджа = 75 - остаток + 1", () => {
-  assert.equal(challengeDayNumber(challenge, "2026-06-22"), 1);
-  assert.equal(challengeDayNumber(challenge, "2026-06-25"), 4);
+  assert.equal(challengeDayNumber(challenge, "2025-01-02"), 1);
+  assert.equal(challengeDayNumber(challenge, "2025-01-05"), 4);
 });
 
 test("daysSince считает прошедшие дни", () => {
-  assert.equal(daysSince("2026-05-02", "2026-06-25"), 54);
-  assert.equal(daysSince("2026-06-25", "2026-06-25"), 0);
+  assert.equal(daysSince("2024-11-12", "2025-01-05"), 54);
+  assert.equal(daysSince("2025-01-05", "2025-01-05"), 0);
 });
 ```
 
@@ -232,7 +234,7 @@ Expected: PASS.
 
 ```bash
 git add src/logic.js test/logic.test.js
-git commit -m "feat: логика счётчиков (челлендж, дни трезвости)"
+git commit -m "feat: логика счётчиков (челлендж, дни с выбранной даты)"
 ```
 
 ---
@@ -248,30 +250,30 @@ git commit -m "feat: логика счётчиков (челлендж, дни �
 ```js
 import { isWeighInDay, nextWeighInDate, lastWeighInValue } from "../src/logic.js";
 
-const w = { anchorDate: "2026-06-22", intervalDays: 14 };
+const w = { anchorDate: "2025-01-02", intervalDays: 14 };
 
 test("день взвешивания на якоре и через 14 дней", () => {
-  assert.equal(isWeighInDay(w, "2026-06-22"), true);
-  assert.equal(isWeighInDay(w, "2026-07-06"), true);
-  assert.equal(isWeighInDay(w, "2026-06-25"), false);
+  assert.equal(isWeighInDay(w, "2025-01-02"), true);
+  assert.equal(isWeighInDay(w, "2025-01-16"), true);
+  assert.equal(isWeighInDay(w, "2025-01-05"), false);
 });
 
-test("следующее взвешивание от 25.06 = 06.07", () => {
-  assert.equal(nextWeighInDate(w, "2026-06-25"), "2026-07-06");
+test("следующее взвешивание от 05.01 = 16.01", () => {
+  assert.equal(nextWeighInDate(w, "2025-01-05"), "2025-01-16");
 });
 
 test("следующее взвешивание, когда сегодня день взвешивания, = сегодня", () => {
-  assert.equal(nextWeighInDate(w, "2026-07-06"), "2026-07-06");
+  assert.equal(nextWeighInDate(w, "2025-01-16"), "2025-01-16");
 });
 
 test("последний вес берётся из самой свежей записи <= сегодня", () => {
   const weighIns = [
-    { date: "2026-06-22", weight: 78.8 },
-    { date: "2026-07-06", weight: 78.1 },
+    { date: "2025-01-02", weight: 64.5 },
+    { date: "2025-01-16", weight: 65.0 },
   ];
-  assert.equal(lastWeighInValue(weighIns, "2026-06-30"), 78.8);
-  assert.equal(lastWeighInValue(weighIns, "2026-07-10"), 78.1);
-  assert.equal(lastWeighInValue([], "2026-07-10"), null);
+  assert.equal(lastWeighInValue(weighIns, "2025-01-10"), 64.5);
+  assert.equal(lastWeighInValue(weighIns, "2025-01-20"), 65.0);
+  assert.equal(lastWeighInValue([], "2025-01-20"), null);
 });
 ```
 
@@ -331,22 +333,22 @@ import { habitStreak } from "../src/logic.js";
 
 // days: { iso: { habits: { habitId: bool } } }
 const days = {
-  "2026-06-23": { habits: { fr: true } },
-  "2026-06-24": { habits: { fr: true } },
-  "2026-06-25": { habits: { fr: true } },
+  "2025-01-03": { habits: { walk: true } },
+  "2025-01-04": { habits: { walk: true } },
+  "2025-01-05": { habits: { walk: true } },
 };
 
 test("стрик считает дни подряд до сегодня включительно", () => {
-  assert.equal(habitStreak(days, "fr", "2026-06-25"), 3);
+  assert.equal(habitStreak(days, "walk", "2025-01-05"), 3);
 });
 
 test("стрик 0, если сегодня не отмечено", () => {
-  assert.equal(habitStreak(days, "fr", "2026-06-26"), 0);
+  assert.equal(habitStreak(days, "walk", "2025-01-06"), 0);
 });
 
 test("стрик прерывается на пропуске", () => {
-  const d = { "2026-06-23": { habits: { fr: true } }, "2026-06-25": { habits: { fr: true } } };
-  assert.equal(habitStreak(d, "fr", "2026-06-25"), 1);
+  const d = { "2025-01-03": { habits: { walk: true } }, "2025-01-05": { habits: { walk: true } } };
+  assert.equal(habitStreak(d, "walk", "2025-01-05"), 1);
 });
 ```
 
@@ -395,20 +397,20 @@ git commit -m "feat: стрики привычек"
 import { repsPerDay, totalWorkouts } from "../src/logic.js";
 
 const days = {
-  "2026-06-21": { workouts: [
-    { name: "Турник", type: "reps", sets: [6,4,4,2,4] },
-    { name: "Брусья", type: "reps", sets: [5,4,4,5,6] },
+  "2025-01-01": { workouts: [
+    { name: "Турник", type: "reps", sets: [8,7,5] },
+    { name: "Брусья", type: "reps", sets: [12,10,8] },
   ] },
-  "2026-06-22": { workouts: [
-    { name: "Турник", type: "reps", sets: [2,3,2,3,3] },
+  "2025-01-02": { workouts: [
+    { name: "Турник", type: "reps", sets: [5,5,3] },
   ] },
 };
 
 test("repsPerDay суммирует подходы по упражнению и сортирует по дате", () => {
   const series = repsPerDay(days, "Турник");
   assert.deepEqual(series, [
-    { date: "2026-06-21", value: 20 },
-    { date: "2026-06-22", value: 13 },
+    { date: "2025-01-01", value: 20 },
+    { date: "2025-01-02", value: 13 },
   ]);
 });
 
@@ -472,9 +474,9 @@ import { defaultState } from "../src/logic.js";
 
 test("дефолтный стейт содержит настройки счётчиков", () => {
   const s = defaultState();
-  assert.equal(s.settings.noAlcoholStart, "2025-09-27");
-  assert.equal(s.settings.noSpraysStart, "2026-05-02");
-  assert.equal(s.settings.challenge.anchorDate, "2026-06-22");
+  assert.equal(s.settings.noSweetsStart, "2024-12-01");
+  assert.equal(s.settings.noCoffeeStart, "2024-11-12");
+  assert.equal(s.settings.challenge.anchorDate, "2025-01-02");
   assert.equal(s.settings.challenge.remainingAtAnchor, 75);
   assert.equal(s.settings.weighIn.intervalDays, 14);
 });
@@ -485,13 +487,13 @@ test("4 привычки и 2 пресета-упражнения", () => {
   assert.equal(s.exercises.filter((e) => e.preset).length, 2);
 });
 
-test("сид-данные: 4 дня тренировок и вес 78.8", () => {
+test("сид-данные: 4 дня тренировок и вес 64.5", () => {
   const s = defaultState();
   assert.equal(Object.keys(s.days).length, 4);
-  assert.deepEqual(s.days["2026-06-21"].workouts[0].sets, [6,4,4,2,4]);
-  assert.deepEqual(s.days["2026-06-24"].workouts[1].sets, [4,7,8,6,6]);
-  assert.equal(s.weighIns[0].weight, 78.8);
-  assert.equal(s.weighIns[0].date, "2026-06-22");
+  assert.deepEqual(s.days["2025-01-01"].workouts[0].sets, [8,7,5]);
+  assert.deepEqual(s.days["2025-01-04"].workouts[1].sets, [12,11,10]);
+  assert.equal(s.weighIns[0].weight, 64.5);
+  assert.equal(s.weighIns[0].date, "2025-01-02");
 });
 ```
 
@@ -512,10 +514,10 @@ export function defaultState() {
   const exTurnik = { id: "turnik", name: "Турник", type: "reps", preset: true };
   const exBrusya = { id: "brusya", name: "Брусья", type: "reps", preset: true };
   const habits = [
-    { id: "fr", name: "Французский" },
-    { id: "chess", name: "Шахматы" },
-    { id: "pushups", name: "10 отжиманий" },
-    { id: "meditation", name: "Медитация" },
+    { id: "walk", name: "Прогулка" },
+    { id: "drawing", name: "Рисование" },
+    { id: "warmup", name: "Разминка" },
+    { id: "music", name: "Музыка" },
   ];
   const mkDay = (turnik, brusya) => ({
     workouts: [
@@ -527,19 +529,19 @@ export function defaultState() {
   });
   return {
     settings: {
-      noAlcoholStart: "2025-09-27",
-      noSpraysStart: "2026-05-02",
-      challenge: { anchorDate: "2026-06-22", remainingAtAnchor: 75 },
-      weighIn: { anchorDate: "2026-06-22", intervalDays: 14 },
+      noSweetsStart: "2024-12-01",
+      noCoffeeStart: "2024-11-12",
+      challenge: { anchorDate: "2025-01-02", remainingAtAnchor: 75 },
+      weighIn: { anchorDate: "2025-01-02", intervalDays: 14 },
     },
     exercises: [exTurnik, exBrusya],
     habits,
-    weighIns: [{ date: "2026-06-22", weight: 78.8 }],
+    weighIns: [{ date: "2025-01-02", weight: 64.5 }],
     days: {
-      "2026-06-21": mkDay([6,4,4,2,4], [5,4,4,5,6]),
-      "2026-06-22": mkDay([2,3,2,3,3], [8,3,5,3,3]),
-      "2026-06-23": mkDay([2,2,3,2,2], [4,7,7,6,5]),
-      "2026-06-24": mkDay([3,5,6,4,5], [4,7,8,6,6]),
+      "2025-01-01": mkDay([8,7,5], [12,10,8]),
+      "2025-01-02": mkDay([5,5,3], [10,8,8]),
+      "2025-01-03": mkDay([7,6,6], [10,9,8]),
+      "2025-01-04": mkDay([8,8,7], [12,11,10]),
     },
   };
 }
@@ -590,10 +592,10 @@ test("save/get сохраняет изменения", () => {
   const ls = memStorage();
   const store = createStore(ls);
   const s = store.get();
-  s.days["2026-06-25"] = { workouts: [], habits: {}, note: "тест" };
+  s.days["2025-01-05"] = { workouts: [], habits: {}, note: "тест" };
   store.set(s);
   const store2 = createStore(ls);
-  assert.equal(store2.get().days["2026-06-25"].note, "тест");
+  assert.equal(store2.get().days["2025-01-05"].note, "тест");
 });
 
 test("export -> import роундтрип", () => {
@@ -601,7 +603,7 @@ test("export -> import роундтрип", () => {
   const json = store.exportJSON();
   const target = createStore(memStorage());
   target.importJSON(json);
-  assert.equal(target.get().weighIns[0].weight, 78.8);
+  assert.equal(target.get().weighIns[0].weight, 64.5);
 });
 
 test("importJSON отклоняет мусор", () => {
@@ -821,8 +823,8 @@ function renderToday() {
   const ch = s.settings.challenge;
   const rem = L.challengeRemaining(ch, today);
   const dayNo = L.challengeDayNumber(ch, today);
-  const noAlco = L.daysSince(s.settings.noAlcoholStart, today);
-  const noSpray = L.daysSince(s.settings.noSpraysStart, today);
+  const noSweets = L.daysSince(s.settings.noSweetsStart, today);
+  const noCoffee = L.daysSince(s.settings.noCoffeeStart, today);
 
   const w = s.settings.weighIn;
   const isWeigh = L.isWeighInDay(w, today);
@@ -840,8 +842,8 @@ function renderToday() {
     <h1>Сегодня</h1>
     <div class="counters">
       ${counterCard("🔥 Челлендж", "Осталось " + rem, "День " + dayNo + " из 75", "green")}
-      ${counterCard("🍺 Без алкоголя", noAlco + " дн.", "с " + s.settings.noAlcoholStart, "blue")}
-      ${counterCard("💨 Без спреев", noSpray + " дн.", "с " + s.settings.noSpraysStart, "purple")}
+      ${counterCard("🍬 Без сладкого", noSweets + " дн.", "с " + s.settings.noSweetsStart, "blue")}
+      ${counterCard("☕ Без кофе", noCoffee + " дн.", "с " + s.settings.noCoffeeStart, "purple")}
     </div>
     ${weighPanel}
     <div id="today-workouts"></div>
@@ -883,7 +885,7 @@ function renderToday() {
 
 - [ ] **Step 3: Проверить вручную**
 
-Перезагрузить страницу. Expected: челлендж показывает «Осталено 72 / День 4 из 75» (при системной дате 25.06.2026; иначе — пересчитано от сегодня), счётчики трезвости считают дни, плашка взвешивания показывает 78.8 кг и дату следующего. В день взвешивания появляется поле ввода.
+Перезагрузить страницу. Expected: челлендж показывает «Осталось 72 / День 4 из 75» (при системной дате 05.01.2025; иначе — пересчитано от сегодня), другие счётчики считают дни, плашка взвешивания показывает 64.5 кг и дату следующего. В день взвешивания появляется поле ввода.
 
 - [ ] **Step 4: Commit**
 
@@ -1144,7 +1146,7 @@ textarea { width: 100%; border: 2px solid #e6e9ef; border-radius: 12px; padding:
 
 - [ ] **Step 4: Проверить вручную**
 
-Expected: стрелки ‹ › переключают день (на 21–24.06 видны засеянные тренировки); тап по привычке ставит ✅ и показывает 🔥-стрик; заметка сохраняется; при отметке всех привычек за сегодня сыплется конфетти.
+Expected: стрелки ‹ › переключают день (на 01–04.01 видны засеянные тренировки); тап по привычке ставит ✅ и показывает 🔥-стрик; заметка сохраняется; при отметке всех привычек за сегодня сыплется конфетти.
 
 - [ ] **Step 5: Commit**
 
@@ -1259,7 +1261,7 @@ function renderHabitCalendar() {
 
 - [ ] **Step 4: Проверить вручную**
 
-Expected: на вкладке «Статистика» — «Всего тренировок: 4», столбчатые графики Турник/Брусья (с суммами повторов засеянных дней), линия веса с точкой 78.8, и сетка привычек за 14 дней.
+Expected: на вкладке «Статистика» — «Всего тренировок: 4», столбчатые графики Турник/Брусья (с суммами повторов засеянных дней), линия веса с точкой 64.5, и сетка привычек за 14 дней.
 
 - [ ] **Step 5: Commit**
 
@@ -1284,15 +1286,15 @@ function renderSettings() {
   screens.settings.innerHTML = `
     <h1>Настройки</h1>
     <div class="card"><div class="section-title">Счётчики</div>
-      <label>Без алкоголя с<input type="date" id="set-alco" value="${s.settings.noAlcoholStart}"></label>
-      <label>Без спреев с<input type="date" id="set-spray" value="${s.settings.noSpraysStart}"></label>
+      <label>Без сладкого с<input type="date" id="set-sweets" value="${s.settings.noSweetsStart}"></label>
+      <label>Без кофе с<input type="date" id="set-coffee" value="${s.settings.noCoffeeStart}"></label>
       <label>Челлендж: якорь<input type="date" id="set-ch-anchor" value="${s.settings.challenge.anchorDate}"></label>
       <label>Челлендж: остаток на якоре<input type="number" id="set-ch-rem" value="${s.settings.challenge.remainingAtAnchor}"></label>
       <label>Взвешивание: якорь<input type="date" id="set-w-anchor" value="${s.settings.weighIn.anchorDate}"></label>
       <label>Взвешивание: интервал (дней)<input type="number" id="set-w-int" value="${s.settings.weighIn.intervalDays}"></label>
       <button class="btn" id="save-settings">Сохранить</button>
-      <button class="btn ghost" id="reset-alco">Сброс «без алко» на сегодня</button>
-      <button class="btn ghost" id="reset-spray">Сброс «без спреев» на сегодня</button>
+      <button class="btn ghost" id="reset-sweets">Сброс «без сладкого» на сегодня</button>
+      <button class="btn ghost" id="reset-coffee">Сброс «без кофе» на сегодня</button>
     </div>
     <div class="card"><div class="section-title">Упражнения</div>
       <div id="ex-list"></div>
@@ -1312,21 +1314,21 @@ function wireSettings() {
   const today = todayISO();
   document.getElementById("save-settings").addEventListener("click", () => {
     const s = store.get();
-    s.settings.noAlcoholStart = document.getElementById("set-alco").value;
-    s.settings.noSpraysStart = document.getElementById("set-spray").value;
+    s.settings.noSweetsStart = document.getElementById("set-sweets").value;
+    s.settings.noCoffeeStart = document.getElementById("set-coffee").value;
     s.settings.challenge.anchorDate = document.getElementById("set-ch-anchor").value;
     s.settings.challenge.remainingAtAnchor = parseInt(document.getElementById("set-ch-rem").value, 10);
     s.settings.weighIn.anchorDate = document.getElementById("set-w-anchor").value;
     s.settings.weighIn.intervalDays = parseInt(document.getElementById("set-w-int").value, 10);
     store.set(s); alert("Сохранено");
   });
-  document.getElementById("reset-alco").addEventListener("click", () => {
-    if (!confirm("Обнулить счётчик «без алкоголя» на сегодня?")) return;
-    const s = store.get(); s.settings.noAlcoholStart = today; store.set(s); renderSettings();
+  document.getElementById("reset-sweets").addEventListener("click", () => {
+    if (!confirm("Обнулить счётчик «без сладкого» на сегодня?")) return;
+    const s = store.get(); s.settings.noSweetsStart = today; store.set(s); renderSettings();
   });
-  document.getElementById("reset-spray").addEventListener("click", () => {
-    if (!confirm("Обнулить счётчик «без спреев» на сегодня?")) return;
-    const s = store.get(); s.settings.noSpraysStart = today; store.set(s); renderSettings();
+  document.getElementById("reset-coffee").addEventListener("click", () => {
+    if (!confirm("Обнулить счётчик «без кофе» на сегодня?")) return;
+    const s = store.get(); s.settings.noCoffeeStart = today; store.set(s); renderSettings();
   });
 
   renderEditableList("ex-list", "exercises", "add-ex-preset", "упражнения");
@@ -1500,7 +1502,7 @@ Expected: все тесты проходят.
 ````markdown
 # Трекер тренировок и привычек
 
-PWA для iPhone: тренировки, привычки, вес, счётчики (челлендж и дни трезвости).
+PWA для iPhone: тренировки, привычки, вес, счётчики (челлендж и дни с выбранной даты).
 
 ## Локально
 ```bash
@@ -1524,7 +1526,7 @@ npm test
 
 - [ ] **Step 3: Финальная ручная проверка по критериям готовности**
 
-Пройти по чеклисту спеки: офлайн-открытие, запись за сегодня и прошлый день, корректность счётчиков (челлендж = 72 на 25.06), статистика, экспорт/импорт, наличие сид-данных.
+Пройти по чеклисту спеки: офлайн-открытие, запись за сегодня и прошлый день, корректность счётчиков (челлендж = 72 на 05.01), статистика, экспорт/импорт, наличие сид-данных.
 
 - [ ] **Step 4: Commit**
 

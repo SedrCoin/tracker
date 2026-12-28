@@ -1,6 +1,6 @@
 export function loadConfig(env = process.env) {
   const token = env.TRACKER_TOKEN;
-  if (!token) throw new Error("TRACKER_TOKEN is required");
+  if (!token?.trim()) throw new Error("TRACKER_TOKEN is required");
   const fatsecret =
     env.FATSECRET_CLIENT_ID && env.FATSECRET_CLIENT_SECRET
       ? {
@@ -12,6 +12,7 @@ export function loadConfig(env = process.env) {
       : null;
   return {
     token,
+    trustRealIp: env.TRACKER_TRUST_REAL_IP === "1",
     port: Number(env.PORT || 8787),
     dbPath: env.DB_PATH || "./data/tracker.json",
     allowOrigin: env.ALLOW_ORIGIN || "https://sedrcoin.github.io",

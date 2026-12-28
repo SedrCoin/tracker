@@ -1,6 +1,17 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+function sessionHash(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function issueSession(user) {
+  const token = "trk_" + randomBytes(32).toString("hex");
+  user.sessions = [...(user.sessions || []), sessionHash(token)].slice(-32);
+  const { id: userId, login, profile, updatedAt } = user;
+  return { userId, login, token, profile, updatedAt };
+}
 
 // Хранилище состояния — простой JSON-файл с атомарной записью (tmp + rename).
 // Без внешних зависимостей и без node:sqlite, поэтому работает на Node ≥ 18.
@@ -23,9 +34,26 @@ export function openDb(path) {
     return p;
   }
 
+  // Каждая копия содержит всю базу. Ограничиваем фоновые копии для всех
+  // зарегистрированных пользователей и комнат вместе, без удаления старых файлов.
+  let nextSharedBackup = 0;
+  function backupShared() {
+    const now = Date.now();
+    if (now < nextSharedBackup) return;
+    backup();
+    nextSharedBackup = now + 3600_000;
+  }
+
   function normalize(row) {
     if (!row) return { state: null, updatedAt: 0, users: {}, userStates: {}, rooms: {} };
     if (!row.users) row.users = {};
+    for (const user of Object.values(row.users)) {
+      // Перевод старых ключей в хеши без разрыва существующих сессий.
+      if (typeof user.token === "string" && user.token.trim()) {
+        user.sessions = [...(user.sessions || []), sessionHash(user.token)];
+      }
+      delete user.token;
+    }
     if (!row.userStates) row.userStates = {};
     if (!row.rooms) row.rooms = {};
     if (!("state" in row)) row.state = null;
@@ -72,11 +100,8 @@ export function openDb(path) {
   function read() {
     if (isMem) return mem;
     if (!existsSync(path)) return null;
-    try {
-      return JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      return null; // битый файл — считаем пустым, не падаем
-    }
+    // Ошибка чтения базы не должна приводить к замене аккаунтов пустой базой.
+    return JSON.parse(readFileSync(path, "utf8"));
   }
   function write(obj) {
     if (isMem) {
@@ -84,7 +109,7 @@ export function openDb(path) {
       return;
     }
     const tmp = path + ".tmp";
-    writeFileSync(tmp, JSON.stringify(obj));
+    writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
     renameSync(tmp, path); // атомарная замена — без частично записанного файла
   }
 
@@ -101,19 +126,45 @@ export function openDb(path) {
       write(row);
       return updatedAt;
     },
-    createUser(profile, initialState, updatedAt) {
+    createUser(profile, initialState, updatedAt, { login, credentials } = {}) {
       const row = normalize(read());
+      // После асинхронного scrypt проверяем уникальность и записываем без await.
+      if (login && Object.values(row.users).some(user => user.login === login)) return null;
       const userId = randomUUID();
-      const token = "trk_" + randomUUID().replace(/-/g, "") + randomUUID().replace(/-/g, "");
-      row.users[userId] = { id: userId, token, profile, createdAt: updatedAt, updatedAt };
+      row.users[userId] = { id: userId, login, credentials, profile, createdAt: updatedAt, updatedAt };
+      const session = issueSession(row.users[userId]);
       row.userStates[userId] = { state: initialState, updatedAt };
-      backup();
+      backupShared();
       write(row);
-      return { userId, token, profile: row.users[userId].profile, updatedAt };
+      return session;
+    },
+    getLogin(login) {
+      const user = Object.values(normalize(read()).users).find(u => u.login === login);
+      return user ? { id: user.id, credentials: user.credentials } : null;
+    },
+    startSession(userId) {
+      const row = normalize(read());
+      const user = row.users[userId];
+      if (!user) return null;
+      const session = issueSession(user);
+      write(row);
+      return session;
+    },
+    revokeSession(token) {
+      if (typeof token !== "string" || !token.trim()) return false;
+      const hash = sessionHash(token);
+      const row = normalize(read());
+      const user = Object.values(row.users).find(u => u.sessions?.includes(hash));
+      if (!user) return false;
+      user.sessions = user.sessions.filter(value => value !== hash);
+      write(row);
+      return true;
     },
     getUserByToken(token) {
-      const row = normalize(read());
-      return Object.values(row.users).find((u) => u.token === token) || null;
+      if (typeof token !== "string" || !token.trim()) return null;
+      const hash = sessionHash(token);
+      const user = Object.values(normalize(read()).users).find(u => u.sessions?.includes(hash));
+      return user ? { id: user.id, login: user.login, profile: user.profile } : null;
     },
     getUserState(userId) {
       const row = normalize(read());
@@ -124,7 +175,7 @@ export function openDb(path) {
       const row = normalize(read());
       row.userStates[userId] = { state: stateObj, updatedAt };
       if (row.users[userId]) row.users[userId].updatedAt = updatedAt;
-      backup();
+      backupShared();
       write(row);
       return updatedAt;
     },
@@ -166,7 +217,7 @@ export function openDb(path) {
           [pId]: { name: cleanName, secret, checks: roomInput.checks || {}, status: "active", joinedAt: now },
         },
       };
-      backup();
+      backupShared();
       write(row);
       return { code, participantId: pId, secret, room: row.rooms[code] };
     },
@@ -200,7 +251,7 @@ export function openDb(path) {
       const pId = participantId(participants);
       const secret = participantSecret();
       participants[pId] = { name: cleanName, secret, checks: {}, status: "active", joinedAt: now };
-      backup();
+      backupShared();
       write(row);
       return { participantId: pId, secret, room };
     },
@@ -211,7 +262,7 @@ export function openDb(path) {
       if (!room || !room.participants || !room.participants[participantId]) return null;
       const participant = room.participants[participantId];
       update(participant, room);
-      backup();
+      backupShared();
       write(row);
       return room;
     },

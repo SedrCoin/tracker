@@ -1,4 +1,4 @@
-# server/tracker.service — положить в /etc/systemd/system/, поправить пути и токен
+# /etc/systemd/system/tracker.service
 [Unit]
 Description=Tracker API
 After=network.target
@@ -7,14 +7,8 @@ After=network.target
 WorkingDirectory=/opt/tracker/server
 # ExecStart: путь к node взять из `which node` на сервере (может быть /usr/bin/node)
 ExecStart=/usr/bin/node index.js
-Environment=PORT=8787
-Environment=DB_PATH=/opt/tracker/server/data/tracker.json
-Environment=ALLOW_ORIGIN=https://sedrcoin.github.io
-Environment=TRACKER_TOKEN=ЗАМЕНИ_НА_СГЕНЕРИРОВАННЫЙ
-Environment=FATSECRET_CLIENT_ID=c2ca75a739274b8eba04c3d3970a6287
-Environment=FATSECRET_CLIENT_SECRET=7cda5b8196aa4f6d9586ce6b4be5e084
-Environment=FATSECRET_REGION=RU
-Environment=FATSECRET_LANGUAGE=ru
+EnvironmentFile=/etc/tracker/tracker.env
+UMask=0077
 Restart=always
 User=www-data
 

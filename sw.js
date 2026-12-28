@@ -1,18 +1,19 @@
-const CACHE = "tracker-v43";
+const CACHE = "tracker-v44";
 const ASSETS = [
   ".",
   "index.html",
   "challenge.html?v=20261006-02",
   "challenge.html",
   "styles.css?v=20261127-05",
-  "src/app.js?v=20261227-02",
+  "src/app.js?v=20261228-01",
+  "src/account-ui.js?v=20261228-01",
+  "src/starter-habits.js?v=20261228-01",
   "src/day-pager.js?v=20261227-02",
-  "src/integrations.js?v=20261220-03",
+  "src/integrations.js?v=20261228-01",
   "src/challenge-lite.js?v=20261006-02",
   "src/challenge-catalog.js",
-  "src/logic.js",
   "src/logic.js?v=20261220-02",
-  "src/logic.js?v=20261227-02",
+  "src/logic.js?v=20261228-01",
   "src/exercise-catalog.js?v=20261227-01",
   "src/exercise-log.js?v=20261227-01",
   "src/exercise-picker.js?v=20261227-02",
@@ -22,17 +23,17 @@ const ASSETS = [
   "exercise-history.css?v=20261227-01",
   "src/cardio.js",
   "src/glass-tabs.js",
-  "interface.css?v=20261227-02",
+  "interface.css?v=20261228-01",
   "src/vendor/liquid-glass/core.js",
   "src/vendor/liquid-glass/map.js",
   "assets/anatomy/body.svg",
-  "src/storage.js",
+  "src/storage.js?v=20261228-01",
   "src/charts.js?v=20261127-05",
   "src/progress-map.js?v=20261220-02",
   "assets/progress/summit.png",
   "src/progress-art.js",
   "src/map-phrases.js?v=20261006-02",
-  "src/sync.js",
+  "src/sync.js?v=20261228-01",
   "manifest.json?v=20261127-05",
   "icons/icon.svg",
   "icons/icon-192.png",
@@ -65,7 +66,8 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("Authorization")) return;
+  if (req.method !== "GET" || url.origin !== self.location.origin || req.headers.has("Authorization") ||
+      url.pathname.startsWith("/trackerapi/")) return;
   e.respondWith(
     fetch(req, req.mode === "navigate" ? { cache: "reload" } : undefined)
       .then((res) => {

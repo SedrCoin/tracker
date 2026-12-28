@@ -161,17 +161,6 @@ export function weeklyHabitCount(days, habitId, refISO, limitISO = toISO(new Dat
   return weekDates(refISO).filter((iso) => iso <= limitISO && habitDone(days[iso], habitId)).length;
 }
 
-export function routineHabits() {
-  return [
-    { id: "pushups", name: "30 отжиманий", frequency: "daily", category: "body" },
-    { id: "abs", name: "50 пресса", frequency: "daily", category: "body" },
-    { id: "chess", name: "Шахматы", frequency: "daily", category: "mind" },
-    { id: "fr", name: "Французский", frequency: "daily", category: "mind" },
-    { id: "reading", name: "Чтение", frequency: "daily", category: "mind" },
-    { id: "meditation", name: "Медитация", frequency: "weekly", weeklyTarget: 3, category: "calm" },
-  ];
-}
-
 // --- Агрегация для статистики ---
 
 export function repsPerDay(days, exerciseName) {
@@ -247,7 +236,7 @@ export function defaultState() {
     },
     challenges: [],
     exercises: [],
-    habits: routineHabits(),
+    habits: [],
     weighIns: [],
     measurements: [],
     days: {},

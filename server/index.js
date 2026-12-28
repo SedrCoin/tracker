@@ -13,6 +13,7 @@ const fatsecret = cfg.fatsecret ? createFatSecret(cfg.fatsecret) : null;
 const app = createApp({
   db,
   token: cfg.token,
+  trustRealIp: cfg.trustRealIp,
   allowOrigin: cfg.allowOrigin,
   maxBody: cfg.maxBody,
   allow,

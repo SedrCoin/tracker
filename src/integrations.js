@@ -1,8 +1,11 @@
-import { addDays, daysBetween, habitDone, habitStreak, routineHabits } from "./logic.js?v=20261220-02";
+import { addDays, daysBetween, habitDone, habitStreak } from "./logic.js?v=20261228-01";
+
+// Сохраняем привязки старых записей и привычек с пользовательскими ID.
+const integrationNames = { fr: "Французский", chess: "Шахматы", meditation: "Медитация" };
 
 export function integrationHabit(state, id) {
-  const name = routineHabits().find(habit => habit.id === id)?.name;
-  return state.habits.find(habit => habit.id === id) || state.habits.find(habit => habit.name === name);
+  const name = integrationNames[id];
+  return state.habits.find(habit => habit.id === id) || state.habits.find(habit => name && habit.name === name);
 }
 
 export function markImportedDates(state, id, source, dates, today) {

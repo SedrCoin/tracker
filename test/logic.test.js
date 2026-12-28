@@ -22,7 +22,6 @@ import {
   dayNutritionTotals,
   lastMeasurementValue,
   defaultState,
-  routineHabits,
   weekDates,
   weeklyHabitCount,
 } from "../src/logic.js";
@@ -114,7 +113,7 @@ test("челлендж завершается, когда последний д�
 });
 
 test("daysSince считает прошедшие дни", () => {
-  assert.equal(daysSince("2026-05-02", "2026-06-25"), 54);
+  assert.equal(daysSince("2026-05-01", "2026-06-25"), 55);
   assert.equal(daysSince("2026-06-25", "2026-06-25"), 0);
 });
 
@@ -138,11 +137,11 @@ test("следующее взвешивание, когда сегодня де�
 
 test("последний вес берётся из самой свежей записи <= сегодня", () => {
   const weighIns = [
-    { date: "2026-06-22", weight: 78.8 },
-    { date: "2026-07-06", weight: 78.1 },
+    { date: "2026-06-22", weight: 62.5 },
+    { date: "2026-07-06", weight: 63.2 },
   ];
-  assert.equal(lastWeighInValue(weighIns, "2026-06-30"), 78.8);
-  assert.equal(lastWeighInValue(weighIns, "2026-07-10"), 78.1);
+  assert.equal(lastWeighInValue(weighIns, "2026-06-30"), 62.5);
+  assert.equal(lastWeighInValue(weighIns, "2026-07-10"), 63.2);
   assert.equal(lastWeighInValue([], "2026-07-10"), null);
 });
 
@@ -180,12 +179,12 @@ test("стрик прерывается на пропуске", () => {
 const statDays = {
   "2026-06-21": {
     workouts: [
-      { name: "Турник", type: "reps", sets: [6, 4, 4, 2, 4] },
-      { name: "Брусья", type: "reps", sets: [5, 4, 4, 5, 6] },
+      { name: "Турник", type: "reps", sets: [8, 12] },
+      { name: "Брусья", type: "reps", sets: [10, 10, 10] },
     ],
   },
   "2026-06-22": {
-    workouts: [{ name: "Турник", type: "reps", sets: [2, 3, 2, 3, 3] }],
+    workouts: [{ name: "Турник", type: "reps", sets: [6, 7] }],
   },
 };
 
@@ -254,7 +253,7 @@ test("дефолтный стейт — чистый новый аккаунт",
   assert.equal(s.settings.challenge.enabled, false);
   assert.equal(s.settings.challenge.remainingAtAnchor, 75);
   assert.equal(s.settings.weighIn.intervalDays, 14);
-  assert.deepEqual(s.habits, routineHabits());
+  assert.deepEqual(s.habits, []);
   assert.deepEqual(s.exercises, []);
   assert.deepEqual(s.weighIns, []);
   assert.deepEqual(s.measurements, []);
@@ -277,61 +276,35 @@ function memStorage() {
   };
 }
 
-function oldPersonalStarterState(profileName = "Друг") {
-  const days = {};
-  const ensure = (iso) => (days[iso] || (days[iso] = { workouts: [], habits: {}, note: "" }));
-  ["2026-06-25", "2026-06-24"].forEach((iso) => {
-    ensure(iso).habits.fr = true;
-    ensure(iso).habits.chess = true;
-  });
-  ensure("2026-06-21").workouts = [
-    { exerciseId: "turnik", name: "Турник", type: "reps", sets: [6, 4, 4, 2, 4] },
-    { exerciseId: "brusya", name: "Брусья", type: "reps", sets: [5, 4, 4, 5, 6] },
+function legacyState() {
+  const state = defaultState();
+  delete state.settings.routineVersion;
+  delete state.settings.routineStartedAt;
+  state.settings.profile.name = "Тест";
+  state.settings.counters = [{ id: "counter-1", name: "Дни", startDate: "2021-01-01" }];
+  state.settings.integrations = { duolingo: "test-user" };
+  state.habits = [
+    { id: "fr", name: "Язык", frequency: "weekly", weeklyTarget: 2 },
+    { id: "board", name: "Шахматы" },
+    { id: "book-custom", name: "Чтение" },
   ];
-  ensure("2026-06-22").workouts = [
-    { exerciseId: "turnik", name: "Турник", type: "reps", sets: [2, 3, 2, 3, 3] },
-    { exerciseId: "brusya", name: "Брусья", type: "reps", sets: [8, 3, 5, 3, 3] },
-  ];
-  ensure("2026-06-23").workouts = [
-    { exerciseId: "turnik", name: "Турник", type: "reps", sets: [2, 2, 3, 2, 2] },
-    { exerciseId: "brusya", name: "Брусья", type: "reps", sets: [4, 7, 7, 6, 5] },
-  ];
-  ensure("2026-06-24").workouts = [
-    { exerciseId: "turnik", name: "Турник", type: "reps", sets: [3, 5, 6, 4, 5] },
-    { exerciseId: "brusya", name: "Брусья", type: "reps", sets: [4, 7, 8, 6, 6] },
-  ];
-  return {
-    settings: {
-      noAlcoholStart: "2025-09-27",
-      noSpraysStart: "2026-05-02",
-      counters: [
-        { id: "no-alcohol", name: "Без алкоголя", startDate: "2025-09-27", tone: "alco" },
-        { id: "no-sprays", name: "Без спреев", startDate: "2026-05-02", tone: "spray" },
-      ],
-      profile: { name: profileName, height: 180, weight: 80, photo: "", measurements: {} },
-      challenge: { anchorDate: "2026-06-22", remainingAtAnchor: 75, startDate: "2026-06-21", targetDays: 75, enabled: true, photoUrl: "" },
-      weighIn: { anchorDate: "2026-06-22", intervalDays: 14 },
-    },
-    exercises: [
-      { id: "turnik", name: "Турник", type: "reps", preset: true },
-      { id: "brusya", name: "Брусья", type: "reps", preset: true },
-    ],
-    habits: [
-      { id: "fr", name: "Французский" },
-      { id: "chess", name: "Шахматы" },
-      { id: "pushups", name: "10 отжиманий" },
-      { id: "meditation", name: "Медитация" },
-    ],
-    weighIns: [{ date: "2026-06-22", weight: 78.8 }],
-    measurements: [],
-    days,
+  state.exercises = [{ id: "squat", name: "Приседания", type: "reps" }];
+  state.days["2021-01-02"] = {
+    habits: { board: true, "book-custom": true },
+    automaticHabits: { fr: "Duolingo" },
+    workouts: [{ exerciseId: "squat", type: "reps", sets: [10, 8] }],
+    note: "Тест",
   };
+  state.weighIns = [{ date: "2021-01-02", weight: 65 }];
+  state.measurements = [{ date: "2021-01-02", waist: 70 }];
+  state.challenges = [{ id: "test", templateId: "75-hard", status: "active", checks: { "2021-01-02": true } }];
+  return state;
 }
 
-test("createStore сидит дефолт при пустом хранилище", () => {
+test("createStore начинает с пустого списка привычек", () => {
   const store = createStore(memStorage());
   assert.equal(store.get().settings.challenge.enabled, false);
-  assert.deepEqual(store.get().habits, routineHabits());
+  assert.deepEqual(store.get().habits, []);
 });
 
 test("save/get сохраняет изменения", () => {
@@ -379,30 +352,30 @@ test("get() бэкфиллит measurements в старом состоянии",
   assert.deepEqual(store.get().measurements, []);
 });
 
-test("get() очищает старый персональный сид у нового пользователя", () => {
-  const ls = memStorage();
-  ls.setItem("tracker.state.v2", JSON.stringify(oldPersonalStarterState("Друг")));
-  const store = createStore(ls);
-  const s = store.get();
-  assert.deepEqual(s.settings.counters, []);
-  assert.equal(s.settings.challenge.enabled, false);
-  assert.deepEqual(s.habits, routineHabits());
-  assert.deepEqual(s.exercises, []);
-  assert.deepEqual(s.weighIns, []);
-  assert.deepEqual(s.days, {});
-  assert.equal(s.settings.profile.name, "Друг");
+test("имя профиля не влияет на привычки, историю и счётчики", () => {
+  const store = createStore(memStorage());
+  for (const name of ["Artemis", "Артёмий", "Тест"]) {
+    const state = defaultState();
+    state.settings.profile.name = name;
+    store.set(state);
+    assert.deepEqual(store.get(), state);
+  }
 });
 
-test("get() не очищает старый персональный сид у профиля Артём", () => {
-  const ls = memStorage();
-  ls.setItem("tracker.state.v2", JSON.stringify(oldPersonalStarterState("Артем Седракан")));
-  const store = createStore(ls);
-  const s = store.get();
-  assert.equal(s.settings.counters.length, 2);
-  assert.equal(s.settings.challenge.enabled, false);
-  assert.equal(s.habits.length, 6);
-  assert.equal(s.exercises.length, 2);
-  assert.equal(s.weighIns[0].weight, 78.8);
+test("старые счётчики берут даты только из данных этого профиля", () => {
+  const state = defaultState();
+  delete state.settings.counters;
+  delete state.settings.profile;
+  state.settings.noAlcoholStart = "2019-01-03";
+  const store = createStore(memStorage());
+  store.set(state);
+  const migrated = store.get();
+  assert.equal(migrated.settings.profile.name, "");
+  assert.equal(migrated.settings.counters.length, 1);
+  assert.equal(migrated.settings.counters[0].startDate, "2019-01-03");
+  migrated.settings.counters = [];
+  store.set(migrated);
+  assert.deepEqual(store.get().settings.counters, []);
 });
 
 test("get() мигрирует старый settings.challenge в state.challenges", () => {
@@ -410,7 +383,7 @@ test("get() мигрирует старый settings.challenge в state.challeng
   const today = toISO(new Date());
   const startDate = addDays(today, -4);
   const legacy = defaultState();
-  legacy.settings.profile = { name: "Артем", height: null, weight: null, photo: "", measurements: {} };
+  legacy.settings.profile.name = "Тест";
   legacy.settings.challenge = {
     enabled: true,
     startDate,
@@ -497,69 +470,27 @@ test("неделя медитации: понедельник–воскресе
   assert.equal(weeklyHabitCount(days, "meditation", "2027-01-03", "2027-01-03"), 2);
 });
 
-test("новый режим сохраняет историю и ID, архивирует 75 и применяется один раз", () => {
-  const ls = memStorage();
-  const legacy = oldPersonalStarterState("Артём");
-  legacy.habits.push({ id: "book-custom", name: "Чтение" });
-  legacy.days["2026-06-25"].habits["book-custom"] = true;
-  const oldDays = structuredClone(legacy.days);
-  legacy.challenges = [{ id: "my75", templateId: "75-hard", name: "75 Hard", status: "active", checks: { "2026-06-25": true } }];
-  ls.setItem("tracker.state.v2", JSON.stringify(legacy));
-  const store = createStore(ls);
-  const migrated = store.get();
-  assert.deepEqual(migrated.days, oldDays);
-  assert.equal(migrated.habits.find((h) => h.id === "pushups").name, "30 отжиманий");
-  assert.equal(migrated.habits.find((h) => h.id === "meditation").weeklyTarget, 3);
-  assert.equal(migrated.habits.filter((h) => h.name === "Чтение").length, 1);
-  assert.equal(migrated.habits.find((h) => h.name === "Чтение").id, "book-custom");
-  assert.equal(migrated.challenges[0].status, "stopped");
-  assert.equal(migrated.challenges[0].archivedByRoutine, true);
-  assert.deepEqual(migrated.challenges[0].checks, { "2026-06-25": true });
-  migrated.habits = migrated.habits.filter((h) => h.id !== "abs");
-  store.set(migrated);
-  assert.ok(!store.get().habits.some((h) => h.id === "abs"));
-});
-
-test("новый режим применяется к импорту и старой облачной копии", () => {
-  const legacy = oldPersonalStarterState("Артём");
+test("миграция сохраняет привычки, цели, интеграции и историю из локальной и облачной копий", () => {
+  const legacy = legacyState();
+  const expected = structuredClone(legacy);
+  expected.settings.routineVersion = 1;
   const store = createStore(memStorage());
+  store.set(legacy);
+  assert.deepEqual(store.get(), expected);
   store.importJSON(JSON.stringify(legacy));
-  assert.equal(store.get().settings.routineVersion, 1);
-  assert.equal(store.get().habits.length, 6);
+  assert.deepEqual(store.get(), expected);
   assert.equal(store.applyRemote(structuredClone(legacy), 123), true);
-  assert.equal(store.get().habits.length, 6);
+  assert.deepEqual(store.get(), expected);
   assert.equal(store.applyRemote(store.get(), 124), false);
 });
 
-test("личные счётчики Артёма восстановлены: 374 и 157 дней на 6 октября", () => {
-  const ls = memStorage();
-  const state = defaultState();
-  state.settings.profile.name = "Артём";
-  ls.setItem("tracker.state.v2", JSON.stringify(state));
-  const store = createStore(ls);
-  const counters = store.get().settings.counters;
-  assert.equal(counters.length, 2);
-  assert.equal(daysSince(counters.find((c) => c.id === "no-alcohol").startDate, "2026-10-06"), 374);
-  assert.equal(daysSince(counters.find((c) => c.id === "no-sprays").startDate, "2026-10-06"), 157);
-  assert.equal(daysSince(counters.find((c) => c.id === "no-sprays").startDate, "2026-10-07"), 158);
-  const edited = store.get();
-  edited.settings.counters[0].startDate = "2026-01-01";
-  store.set(edited);
-  assert.equal(store.get().settings.counters[0].startDate, "2026-01-01");
-  assert.equal(store.get().settings.counters.length, 2);
-});
-
-test("восстановление не дублирует существующие счётчики и не добавляет их другим профилям", () => {
-  const ls = memStorage();
-  const state = defaultState();
-  state.settings.profile.name = "Артём";
-  state.settings.counters = [{ id: "custom-alco", name: "Без алкоголя", startDate: "2025-09-27", tone: "alco" }];
-  ls.setItem("tracker.state.v2", JSON.stringify(state));
-  const store = createStore(ls);
-  assert.equal(store.get().settings.counters.length, 2);
-  assert.equal(store.get().settings.counters[0].id, "custom-alco");
-  const other = defaultState();
-  other.settings.profile.name = "Друг";
-  ls.setItem("tracker.state.v2", JSON.stringify(other));
-  assert.equal(store.get().settings.counters.length, 0);
+test("импорт и синхронизация не восстанавливают удалённые привычки", () => {
+  const legacy = legacyState();
+  legacy.habits = [];
+  const store = createStore(memStorage());
+  store.importJSON(JSON.stringify(legacy));
+  assert.deepEqual(store.get().habits, []);
+  store.applyRemote(structuredClone(legacy), 123);
+  assert.deepEqual(store.get().habits, []);
+  assert.deepEqual(store.get().days, legacy.days);
 });
